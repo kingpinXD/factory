@@ -61,7 +61,7 @@ func explicitEnv(binary, brain string, j Job) []string {
 	return append(env, "FACTORY_BIN="+binary, "FACTORY_BRAIN="+brain, "FACTORY_HELPER_JOB="+j.ID, "FACTORY_HELPER_GENERATION="+strconv.Itoa(j.Generation))
 }
 
-func Run(ctx context.Context, d RunnerDeps) error {
+func Run(ctx context.Context, d RunnerDeps) (err error) {
 	if d.Service.Authority == nil {
 		return ErrAuthority
 	}
@@ -76,11 +76,22 @@ func Run(ctx context.Context, d RunnerDeps) error {
 		return err
 	}
 	defer unlock()
+	phase, jobID := "startup", ""
+	defer func() {
+		if err != nil && !errors.Is(err, context.Canceled) {
+			err = recordRunnerFailure(d, jobID, phase, "runner_failed", err)
+		}
+	}()
+	started, err := os.Stat(d.FactoryBin)
+	if err != nil {
+		return err
+	}
 	b, err := blueprint.Load(blueprint.Path(d.Service.Brain))
 	if err != nil {
 		return err
 	}
 	policy := QuotaPolicy{Hold: float64(b.Values.Usage.NearLimit), Pause: float64(b.Values.Usage.Pause), StaleAfter: time.Duration(b.Values.Usage.StaleAfter)}
+	phase = "recovery"
 	if err = recoverAttempts(ctx, d); err != nil {
 		return err
 	}
@@ -91,15 +102,24 @@ func Run(ctx context.Context, d RunnerDeps) error {
 	ticker := time.NewTicker(controlInterval)
 	defer ticker.Stop()
 	for {
+		if runnerBinaryChanged(d.FactoryBin, started) {
+			// Drain an existing probe without cancelling it. No new attempt may
+			// start after an upgrade, and the runner lock covers the whole drain.
+			return retries.wait()
+		}
+		phase, jobID = "recovery", ""
 		if err = retries.tick(ctx, d); err != nil {
 			return err
 		}
+		phase = "flush"
 		if err = flush(ctx, d); err != nil {
 			return err
 		}
+		phase = "parents"
 		if err = advanceParents(ctx, d.Service); err != nil {
 			return err
 		}
+		phase = "candidates"
 		candidates, pending, err := queuedCandidates(ctx, d.Service)
 		if err != nil {
 			return err
@@ -111,12 +131,14 @@ func Run(ctx context.Context, d RunnerDeps) error {
 		for _, next := range candidates {
 			decision := quotas.admission(ctx, next)
 			if decision.State == "allowed" {
+				phase, jobID = "execute", next.ID
 				if err = execute(ctx, d, next, quotas, &retries); err != nil {
 					return err
 				}
 				advanced = true
 				break
 			}
+			phase, jobID = "admission", next.ID
 			err = d.Service.transaction(ctx, true, func(db *ledger) error {
 				r, e := lookup(db, next.ID)
 				if e != nil {
@@ -214,6 +236,12 @@ func recoverAttempt(ctx context.Context, d RunnerDeps, j Job) (err error) {
 			return nil
 		})
 	}()
+	// Record the probe error before the deferred commit can clear it.
+	defer func() {
+		if err != nil && !errors.Is(err, ErrConflict) {
+			err = recordRunnerFailure(d, j.ID, "recovery", "recovery_failed", err)
+		}
+	}()
 	var spec RunSpec
 	needs, conflicted, blocked := false, false, false
 	err = d.Service.transaction(ctx, false, func(db *ledger) error {
@@ -266,7 +294,10 @@ func recoverAttempt(ctx context.Context, d RunnerDeps, j Job) (err error) {
 	if err != nil {
 		return err
 	}
-	if fenceErr != nil || !needs {
+	if fenceErr != nil {
+		return RecordRunnerError(d.Service.Brain, j.ID, "fence", "recovery_fence_unconfirmed")
+	}
+	if !needs {
 		return nil
 	}
 	var result RunResult
@@ -282,6 +313,9 @@ func recoverAttempt(ctx context.Context, d RunnerDeps, j Job) (err error) {
 		cancel()
 	}
 	if inspectErr != nil || !identified || conflicted {
+		if err = RecordRunnerError(d.Service.Brain, j.ID, "inspect", "recovery_inspect_unconfirmed"); err != nil {
+			return err
+		}
 		return d.Service.transaction(ctx, true, func(db *ledger) error {
 			r := db.Jobs[j.ID]
 			if r.Job.Generation != j.Generation {
@@ -547,7 +581,12 @@ func finish(ctx context.Context, s Service, j Job, result RunResult, runErr, fen
 			return nil
 		}
 		if inspection && result.FailureSettlement != nil {
-			if fenceErr != nil || runErr != nil || s.check(ctx, db, r.Job) != nil || !knownFailureSettlement(ctx, s, r.Job, q, result) {
+			// Retiring authority may wait for this cancellation to settle. The
+			// retained failure proof authorizes settlement, never a new turn.
+			if fenceErr != nil || runErr != nil || !nativeCancellationPending(r) && s.check(ctx, db, r.Job) != nil || !knownFailureSettlement(ctx, s, r.Job, q, result) {
+				if err := RecordRunnerError(s.Brain, j.ID, "finish", "recovery_settlement_unconfirmed"); err != nil {
+					return err
+				}
 				if !nativeCancellationPending(r) {
 					setState(r, "unknown", "codex_failure_unconfirmed")
 				}

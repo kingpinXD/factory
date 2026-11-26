@@ -604,6 +604,10 @@ func nativeRunnerDeps(brain string) (helper.RunnerDeps, error) {
 func runNativeRunner(brain string, stdout, stderr io.Writer) int {
 	deps, err := nativeRunnerDeps(brain)
 	if err != nil {
+		if unlock, lockErr := store.Lock(brain, "helper-runner"); lockErr == nil {
+			err = errors.Join(err, helper.RecordRunnerError(brain, "", "startup", "runner_startup_failed"))
+			_ = unlock()
+		}
 		return jsonReply(stdout, stderr, nil, err)
 	}
 	err = helper.Run(context.Background(), deps)

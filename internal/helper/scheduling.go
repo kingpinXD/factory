@@ -50,6 +50,21 @@ func (r *recoverySchedule) close() {
 	if r.cancel != nil {
 		r.cancel()
 	}
+	_ = r.wait()
+}
+
+func (r *recoverySchedule) wait() error {
+	if r.flight == nil {
+		return nil
+	}
+	result := <-r.flight
+	r.cancel()
+	r.cancel = nil
+	r.flight = nil
+	if errors.Is(result.err, ErrConflict) {
+		return nil
+	}
+	return result.err
 }
 
 // Reconcile one due attempt at a time, without blocking fast local controls or

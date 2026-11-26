@@ -60,7 +60,19 @@ type RecoveryEvidence struct {
 	ScopeMatchesCurrent *bool `json:"scope_matches_current"`
 }
 
+type FailureSettlementRef struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+type FailureSettlementAuthority interface {
+	ValidateFailureSettlementLocal(context.Context, Job, FailureSettlementRef) error
+}
+
 type RoundResult struct {
+	FailureSettlement    *FailureSettlementRef    `json:"failure_settlement,omitempty"`
+	NextAction           string                   `json:"next_action,omitempty"`
+	NextActionCode       string                   `json:"next_action_code,omitempty"`
 	RevisionInputFailure *RevisionInputFailureRef `json:"revision_input_failure,omitempty"`
 	SchemaVersion        int                      `json:"schema_version"`
 	JobID                string                   `json:"job_id"`
@@ -99,6 +111,7 @@ type RunSpec struct {
 }
 
 type RunResult struct {
+	FailureSettlement    *FailureSettlementRef    `json:"failure_settlement,omitempty"`
 	RevisionInputFailure *RevisionInputFailureRef `json:"revision_input_failure,omitempty"`
 	Outcome              string                   `json:"outcome"`
 	Reply                string                   `json:"reply"`

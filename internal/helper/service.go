@@ -440,6 +440,32 @@ func (s Service) resultLocked(db *ledger, id string, round int) (RoundResult, er
 			proof.DescendantsStopped = proof.DescendantsStopped && cq.Stopped
 			proof.PublicationSettled = proof.PublicationSettled && settled(child) && cq.Published && cq.Delivered
 		}
+		if out.State == "unknown" || out.FailureSettlement != nil {
+			out.NextAction = "wait"
+			out.NextActionCode = out.ErrorCode
+		}
+		if nativeCancellationPending(r) {
+			switch out.ErrorText {
+			case "codex_failure_thread_unreadable", "codex_failure_output_unreadable", "codex_failure_process_unconfirmed", "codex_failure_unconfirmed", "inspection_unconfirmed":
+				out.NextActionCode = out.ErrorText
+			}
+		}
+		if out.State == "recovery_required" && s.validFailureSettlement(context.Background(), r.Job, q) {
+			out.NextAction = "continue"
+			out.NextActionCode = "helper_failure_settled_continue"
+			for _, id := range q.Children {
+				child := db.Jobs[id]
+				if child == nil || !settled(child) || child.Job.State == "completed" && !checkpointed(child.Rounds[child.Job.Round]) {
+					out.NextAction = "wait"
+					out.NextActionCode = "helper_children_unsettled"
+					break
+				}
+			}
+		}
+		if out.State == "cancelled" && proof.Stopped && proof.DescendantsStopped && proof.PublicationSettled && r.DispatchReleased && s.validFailureSettlement(context.Background(), r.Job, q) {
+			out.NextAction = "submit_fresh"
+			out.NextActionCode = "helper_cancel_settled_submit_fresh"
+		}
 		out.Recovery = proof
 	}
 	return out, nil
@@ -595,7 +621,7 @@ func (s Service) continueLocked(ctx context.Context, db *ledger, id string, req 
 			return &RoundMismatchError{CurrentRound: r.Job.Round}
 		}
 		q := r.Rounds[r.Job.Round]
-		if !q.Stopped || !checkpointed(q) || q.Result.ConversationID != r.Job.ConversationID || q.Result.TurnID != r.Job.TurnID {
+		if !q.Stopped || !checkpointed(q) && !s.validFailureSettlement(ctx, r.Job, q) || q.Result.ConversationID != r.Job.ConversationID || q.Result.TurnID != r.Job.TurnID {
 			return fmt.Errorf("continuation requires confirmed stopped matching conversation and turn checkpoint")
 		}
 		if r.Job.State != "completed" && r.Job.State != "failed" && r.Job.State != "interrupted" && r.Job.State != "recovery_required" && r.Job.State != "blocked" {

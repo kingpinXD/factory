@@ -124,6 +124,7 @@ type roundRecord struct {
 	Evidence            map[string]string `json:"evidence"`
 }
 type jobRecord struct {
+	DispatchReleased     bool                               `json:"dispatch_released,omitempty"`
 	ControlCancellations map[string]ControlAdmissionReceipt `json:"control_cancellations,omitempty"`
 	InitialStep          *StepBasis                         `json:"initial_step,omitempty"`
 	ArtifactSetID        string                             `json:"artifact_set_id,omitempty"`

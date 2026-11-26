@@ -144,7 +144,7 @@ func Run(ctx context.Context, d RunnerDeps) error {
 func admissible(db *ledger, r *jobRecord) bool {
 	if r.Job.Round > 1 {
 		prior := r.Rounds[r.Job.Round-1]
-		if !prior.Stopped || !checkpointed(prior) {
+		if !prior.Stopped || !checkpointed(prior) && prior.Result.FailureSettlement == nil {
 			return false
 		}
 	}
@@ -287,8 +287,17 @@ func recoverAttempt(ctx context.Context, d RunnerDeps, j Job) (err error) {
 			if r.Job.Generation != j.Generation {
 				return ErrConflict
 			}
-			if !nativeCancellationPending(r) && (r.Job.State == "running" || r.Job.State == "yielding" || r.Job.State == "unknown") {
-				setState(r, "unknown", "inspection_unconfirmed")
+			if r.Job.State == "running" || r.Job.State == "yielding" || r.Job.State == "unknown" {
+				code := "inspection_unconfirmed"
+				switch result.ErrorCode {
+				case "codex_failure_thread_unreadable", "codex_failure_output_unreadable", "codex_failure_process_unconfirmed", "codex_failure_unconfirmed":
+					code = result.ErrorCode
+				}
+				if nativeCancellationPending(r) {
+					r.Rounds[r.Job.Round].Result.ErrorText = code
+				} else {
+					setState(r, "unknown", code)
+				}
 			}
 			return nil
 		})
@@ -296,6 +305,20 @@ func recoverAttempt(ctx context.Context, d RunnerDeps, j Job) (err error) {
 	if !blocked {
 		if err = finish(ctx, d.Service, j, result, nil, nil, "", true); err != nil {
 			return err
+		}
+		var pending bool
+		if err = d.Service.transaction(ctx, false, func(db *ledger) error {
+			r := db.Jobs[j.ID]
+			if r.Job.Generation != j.Generation || r.Job.Round != j.Round {
+				return ErrConflict
+			}
+			pending = nativeCancellationPending(r) && r.Rounds[r.Job.Round].Result.FailureSettlement != nil
+			return nil
+		}); err != nil {
+			return err
+		}
+		if pending {
+			return d.Service.stopJobs(ctx, []string{j.ID}, "cancel_requested")
 		}
 	}
 	return releaseRecoveredChildren(ctx, d, j, backend, result)
@@ -318,6 +341,12 @@ func execute(ctx context.Context, d RunnerDeps, j Job, quotas *quotaMonitor, ret
 		}
 		if r.Job.Generation != j.Generation || r.Job.State != "queued" || !admissible(db, r) {
 			return ErrConflict
+		}
+		if r.Job.Round > 1 {
+			prior := r.Rounds[r.Job.Round-1]
+			if !checkpointed(prior) && !d.Service.validFailureSettlement(ctx, r.Job, prior) {
+				return ErrConflict
+			}
 		}
 		if e = d.Service.check(ctx, db, r.Job); e != nil {
 			return e
@@ -511,13 +540,28 @@ func finish(ctx context.Context, s Service, j Job, result RunResult, runErr, fen
 			setState(r, "unknown", "journal_identity_conflict")
 			return nil
 		}
-		if nativeCancellationPending(r) {
+		if r.Job.State != "running" && r.Job.State != "yielding" && !(inspection && r.Job.State == "unknown") {
 			if fenceErr == nil {
 				q.Stopped = true
 			}
 			return nil
 		}
-		if r.Job.State != "running" && r.Job.State != "yielding" && !(inspection && r.Job.State == "unknown") {
+		if inspection && result.FailureSettlement != nil {
+			if fenceErr != nil || runErr != nil || s.check(ctx, db, r.Job) != nil || !knownFailureSettlement(ctx, s, r.Job, q, result) {
+				if !nativeCancellationPending(r) {
+					setState(r, "unknown", "codex_failure_unconfirmed")
+				}
+				return nil
+			}
+			q.Stopped = true
+			ref := *result.FailureSettlement
+			q.Result.FailureSettlement = &ref
+			if !nativeCancellationPending(r) {
+				setState(r, "recovery_required", "codex_helper_recovery_required")
+			}
+			return nil
+		}
+		if nativeCancellationPending(r) {
 			if fenceErr == nil {
 				q.Stopped = true
 			}

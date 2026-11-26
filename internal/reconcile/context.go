@@ -12,6 +12,7 @@ import (
 
 	"github.com/kingpinXD/factory/internal/blueprint"
 	"github.com/kingpinXD/factory/internal/claude"
+	"github.com/kingpinXD/factory/internal/codex"
 	"github.com/kingpinXD/factory/internal/events"
 	"github.com/kingpinXD/factory/internal/session"
 	"github.com/kingpinXD/factory/internal/store"
@@ -40,6 +41,10 @@ func (r *run) measure(sess *entity) {
 	pct, compactedAt, err := r.runtimeFor(s.Executor).Context(ctx, s.Ref, r.b.Values.Context.Window)
 	cancel()
 	if errors.Is(err, claude.ErrNoTranscript) {
+		return
+	}
+	if s.Executor == "codex" && s.Status == listedIdle && errors.Is(err, codex.ErrObservationUnknown) {
+		r.say("%s: waiting: codex_context_telemetry_pending: idle coordinator context telemetry is missing or stale", sess.id)
 		return
 	}
 	if err != nil {

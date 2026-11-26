@@ -54,7 +54,11 @@ func (s Service) stopJobsForFence(ctx context.Context, ids []string, reason stri
 				setState(r, "unknown", "fencing")
 			} else {
 				q.Stopped = true
-				setState(r, "cancelled", reason)
+				if s.failureInspectionRequired(ctx, r) {
+					setState(r, "unknown", "cancel_requested")
+				} else {
+					setState(r, "cancelled", reason)
+				}
 			}
 			return nil
 		})
@@ -92,7 +96,11 @@ func (s Service) stopJobsForFence(ctx context.Context, ids []string, reason stri
 				return nil
 			}
 			q.Stopped = true
-			setState(r, "cancelled", reason)
+			if s.failureInspectionRequired(ctx, r) {
+				setState(r, "unknown", "cancel_requested")
+			} else {
+				setState(r, "cancelled", reason)
+			}
 			return nil
 		})
 		failures = append(failures, fenceErr, err)

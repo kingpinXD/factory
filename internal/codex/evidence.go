@@ -50,55 +50,11 @@ func ReadPersistedTurn(ctx context.Context, observer Caller, threadID, turnID, m
 
 func readPersistedTurn(ctx context.Context, observer Caller, threadID, turnID, model, effort string, expectedReply *string) (PersistedTurn, error) {
 	var proof PersistedTurn
-	if threadID == "" || turnID == "" || model == "" || effort == "" {
-		return proof, fmt.Errorf("incomplete persisted-turn binding")
-	}
-	var read struct {
-		Thread struct {
-			ID       string `json:"id"`
-			Model    string `json:"model"`
-			Effort   string `json:"reasoningEffort"`
-			Provider string `json:"modelProvider"`
-		} `json:"thread"`
-	}
-	if err := observer.Call(ctx, "thread/read", map[string]any{"threadId": threadID, "includeTurns": false}, &read); err != nil {
+	found, err := readConfiguredTurn(ctx, observer, threadID, turnID, model, effort)
+	if err != nil {
 		return proof, err
 	}
-	if read.Thread.ID != threadID || read.Thread.Model != model || read.Thread.Effort != effort || read.Thread.Provider != "openai" {
-		return proof, fmt.Errorf("persisted thread configuration differs from pinned model")
-	}
-	cursor := ""
-	var found *Turn
-	for page := 0; page < 100; page++ {
-		params := map[string]any{"threadId": threadID, "limit": 100, "sortDirection": "desc", "itemsView": "full"}
-		if cursor != "" {
-			params["cursor"] = cursor
-		}
-		var turns struct {
-			Data       []Turn  `json:"data"`
-			NextCursor *string `json:"nextCursor"`
-		}
-		if err := observer.Call(ctx, "thread/turns/list", params, &turns); err != nil {
-			return proof, err
-		}
-		for _, turn := range turns.Data {
-			if turn.ID == turnID {
-				if found != nil {
-					return proof, fmt.Errorf("duplicate persisted turn")
-				}
-				copy := turn
-				found = &copy
-			}
-		}
-		if found != nil || turns.NextCursor == nil {
-			break
-		}
-		if *turns.NextCursor == "" || *turns.NextCursor == cursor || page == 99 {
-			return proof, fmt.Errorf("persisted turn pagination is incomplete")
-		}
-		cursor = *turns.NextCursor
-	}
-	if found == nil || found.Status != "completed" {
+	if found.Status != "completed" {
 		return proof, fmt.Errorf("exact completed turn is not persisted")
 	}
 	reply := ""
@@ -111,6 +67,68 @@ func readPersistedTurn(ctx context.Context, observer Caller, threadID, turnID, m
 		return proof, fmt.Errorf("persisted reply differs from observed reply")
 	}
 	return PersistedTurn{Policy: EvidencePolicy, ConversationID: threadID, TurnID: turnID, ConfiguredModel: model, ConfiguredEffort: effort, Reply: reply, ReplySHA256: hash([]byte(reply)), VerifiedAt: time.Now().UTC()}, nil
+}
+
+// The observer reads complete persisted history after the writer is fenced.
+func readConfiguredTurn(ctx context.Context, observer Caller, threadID, turnID, model, effort string) (Turn, error) {
+	if threadID == "" || turnID == "" || model == "" || effort == "" {
+		return Turn{}, fmt.Errorf("incomplete persisted-turn binding")
+	}
+	var read struct {
+		Thread struct {
+			ID       string `json:"id"`
+			Model    string `json:"model"`
+			Effort   string `json:"reasoningEffort"`
+			Provider string `json:"modelProvider"`
+		} `json:"thread"`
+	}
+	if err := observer.Call(ctx, "thread/read", map[string]any{"threadId": threadID, "includeTurns": false}, &read); err != nil {
+		return Turn{}, err
+	}
+	if read.Thread.ID != threadID || read.Thread.Model != model || read.Thread.Effort != effort || read.Thread.Provider != "openai" {
+		return Turn{}, fmt.Errorf("persisted thread configuration differs from pinned model")
+	}
+	cursor := ""
+	seenTurns, seenCursors := map[string]bool{}, map[string]bool{}
+	for page := 0; page < 100; page++ {
+		params := map[string]any{"threadId": threadID, "limit": 100, "sortDirection": "desc", "itemsView": "full"}
+		if cursor != "" {
+			params["cursor"] = cursor
+		}
+		var response struct {
+			Data       []Turn  `json:"data"`
+			NextCursor *string `json:"nextCursor"`
+		}
+		if err := observer.Call(ctx, "thread/turns/list", params, &response); err != nil {
+			return Turn{}, err
+		}
+		if response.Data == nil {
+			return Turn{}, fmt.Errorf("exact turn is not persisted: incomplete history")
+		}
+		var found *Turn
+		for _, turn := range response.Data {
+			if turn.ID == "" || seenTurns[turn.ID] || turn.Items == nil || turn.ItemsView != "" && turn.ItemsView != "full" {
+				return Turn{}, fmt.Errorf("exact turn is not persisted: incomplete history")
+			}
+			seenTurns[turn.ID] = true
+			if turn.ID == turnID {
+				copy := turn
+				found = &copy
+			}
+		}
+		if found != nil {
+			return *found, nil
+		}
+		if response.NextCursor == nil {
+			return Turn{}, fmt.Errorf("exact turn is not persisted: incomplete history")
+		}
+		cursor = *response.NextCursor
+		if cursor == "" || seenCursors[cursor] {
+			return Turn{}, fmt.Errorf("exact turn is not persisted: incomplete history")
+		}
+		seenCursors[cursor] = true
+	}
+	return Turn{}, fmt.Errorf("exact turn is not persisted: incomplete history")
 }
 
 func hash(data []byte) string {

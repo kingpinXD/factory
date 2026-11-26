@@ -159,12 +159,17 @@ func flush(ctx context.Context, d RunnerDeps) error {
 		escalation bool
 	}
 	var deliveries []delivery
+	releasePending := false
 	now := time.Now()
 	if d.Now != nil {
 		now = d.Now()
 	}
 	err := d.Service.transaction(ctx, true, func(db *ledger) error {
 		for _, r := range db.Jobs {
+			current := r.Rounds[r.Job.Round]
+			if r.Job.State == "cancelled" && current.Result.FailureSettlement != nil && !r.DispatchReleased {
+				releasePending = true
+			}
 			if r.Job.Route.Provider != "codex" {
 				continue
 			}
@@ -280,5 +285,13 @@ func flush(ctx context.Context, d RunnerDeps) error {
 			d.Service.testCheckpoint("delivery_recorded")
 		}
 	}
-	return nil
+	if !releasePending {
+		return nil
+	}
+	return d.Service.transaction(ctx, true, func(db *ledger) error {
+		for _, r := range db.Jobs {
+			d.Service.releaseCancelledFailure(ctx, db, r)
+		}
+		return nil
+	})
 }

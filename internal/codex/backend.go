@@ -23,9 +23,10 @@ import (
 )
 
 type Backend struct {
-	Brain        string
-	Containment  Containment
-	Capabilities CapabilityVerifier
+	Brain          string
+	Containment    Containment
+	Capabilities   CapabilityVerifier
+	HelperObserver func(context.Context, helper.Job) (Caller, func(), error)
 }
 
 func NewBackend(brain string) helper.Backend {
@@ -277,7 +278,7 @@ func (b *Backend) Run(ctx context.Context, spec helper.RunSpec, sink helper.Sink
 		prior.Round--
 		prior.Generation--
 		previous, e := b.read(prior)
-		if e != nil || !previous.Fenced || previous.Proof == nil || previous.ThreadID != spec.Job.ConversationID {
+		if e != nil || !previous.Fenced || !b.helperRoundResumable(ctx, previous) || previous.ThreadID != spec.Job.ConversationID {
 			return result, fmt.Errorf("previous Codex helper round is not fenced and persisted")
 		}
 		method = "thread/resume"
@@ -679,6 +680,9 @@ func (b *Backend) Inspect(ctx context.Context, spec helper.RunSpec, sink helper.
 		}
 		return helper.RunResult{Outcome: "failed", ErrorCode: "codex_prelaunch_failed", ErrorText: a.PrelaunchError}, true, nil
 	}
+	if a.Job.Scope.CodexContract == 2 && (a.Failure != nil || a.Closed && a.Fenced && !a.Ended) {
+		return b.inspectHelperFailure(ctx, spec, a)
+	}
 	if !a.TurnIntent || a.ThreadID == "" || a.TurnID == "" || a.Rerouted {
 		return helper.RunResult{}, false, nil
 	}
@@ -691,11 +695,16 @@ func (b *Backend) Inspect(ctx context.Context, spec helper.RunSpec, sink helper.
 			return helper.RunResult{}, false, err
 		}
 	}
-	observer, err := openServerForContract(ctx, a.Selection, spec.RunDir, b.Brain, "helper-inspector", spec.Job.Scope.CodexContract, false)
+	observer, closeObserver, err := b.helperObserver(ctx, a)
 	if err != nil {
 		return helper.RunResult{}, false, err
 	}
-	defer observer.Close()
+	if observer == nil {
+		return helper.RunResult{}, false, ErrObservationUnknown
+	}
+	if closeObserver != nil {
+		defer closeObserver()
+	}
 	var expected *string
 	if a.Ended {
 		expected = &a.Reply

@@ -198,20 +198,27 @@ func validateDispatchLedger(db *ledger) error {
 		}
 		for n, q := range r.Rounds {
 			if modern && root {
-				if q.Step == nil || !validStep(*q.Step, r.Job.Request.Component) || q.StepSlot != stepSlot(r.Job.Scope, q.Step.EntryRef, q.Step.Component) || db.DispatchSlots[q.StepSlot] != id {
+				if q.Step == nil || !validStep(*q.Step, r.Job.Request.Component) || q.StepSlot != stepSlot(r.Job.Scope, q.Step.EntryRef, q.Step.Component) || !r.DispatchReleased && db.DispatchSlots[q.StepSlot] != id {
 					return fmt.Errorf("corrupt helper dispatch round")
 				}
 				if n == 1 && (*q.Step != *r.InitialStep || q.StepSlot != r.Job.Scope.StepSlot) {
 					return fmt.Errorf("initial dispatch round changed")
 				}
-				if previous := seen[q.StepSlot]; previous != "" && previous != id {
-					return fmt.Errorf("dispatch slot has multiple owners")
+				if r.DispatchReleased {
+					current := r.Rounds[r.Job.Round]
+					if r.Job.State != "cancelled" || current.Result.FailureSettlement == nil || !current.Stopped || !current.Published || !current.Delivered || db.DispatchSlots[q.StepSlot] == id {
+						return fmt.Errorf("invalid released failure dispatch")
+					}
+				} else {
+					if previous := seen[q.StepSlot]; previous != "" && previous != id {
+						return fmt.Errorf("dispatch slot has multiple owners")
+					}
+					if basis, ok := bases[q.StepSlot]; ok && basis != *q.Step {
+						return fmt.Errorf("dispatch entry basis changed")
+					}
+					bases[q.StepSlot] = *q.Step
+					seen[q.StepSlot] = id
 				}
-				if basis, ok := bases[q.StepSlot]; ok && basis != *q.Step {
-					return fmt.Errorf("dispatch entry basis changed")
-				}
-				bases[q.StepSlot] = *q.Step
-				seen[q.StepSlot] = id
 			} else if q.Step != nil || q.StepSlot != "" {
 				return fmt.Errorf("nonroot round has dispatch binding")
 			}

@@ -213,8 +213,8 @@ func (r *run) prepareInitialCodexCoordinator(owner, sess *entity, runtime *codex
 	}
 	if !activated {
 		inventory := r.inventory("codex")
-		if !r.initialCodexSlotAvailable(runtime, inventory, sess.session.Name) {
-			return codex.ErrObservationUnknown
+		if available, err := r.initialCodexSlotAvailable(runtime, inventory, sess.session.Name); !available || err != nil {
+			return err
 		}
 		service := r.d.Helpers
 		if service == nil {
@@ -290,8 +290,8 @@ func (r *run) prepareInitialCodexCoordinator(owner, sess *entity, runtime *codex
 	}
 	if !found {
 		inventory := r.inventory("codex")
-		if !r.initialCodexSlotAvailable(runtime, inventory, sess.session.Name) {
-			return codex.ErrObservationUnknown
+		if available, err := r.initialCodexSlotAvailable(runtime, inventory, sess.session.Name); !available || err != nil {
+			return err
 		}
 		ref, err = runtime.PrepareAttempt(r.ctx, spec, key)
 		if err != nil {
@@ -494,13 +494,24 @@ func (r *run) ensureSetWorkAuthorities(owner *entity, verify nativeAcceptance) e
 	return nil
 }
 
-func (r *run) initialCodexSlotAvailable(runtime *codex.Runtime, inventory session.Inventory, name string) bool {
+func (r *run) initialCodexSlotAvailable(runtime *codex.Runtime, inventory session.Inventory, name string) (bool, error) {
 	if !inventory.Complete {
-		return false
+		return false, codex.ErrObservationUnknown
 	}
 	lookup := inventory.Lookup(name)
 	if lookup.Presence == session.Absent {
-		return true
+		return true, nil
 	}
-	return lookup.Presence == session.Present && lookup.Session.Stopped() && runtime.ValidateLegacySettlement(r.ctx, lookup.Session.ID) == nil
+	if lookup.Presence != session.Present {
+		return false, codex.ErrObservationUnknown
+	}
+	if lookup.Session.Stopped() {
+		err := runtime.ValidateLegacySettlement(r.ctx, lookup.Session.ID)
+		return err == nil, err
+	}
+	if !lookup.Session.Live() {
+		return false, codex.ErrObservationUnknown
+	}
+	r.say("%s: waiting: codex_slot_busy: the existing coordinator still owns this slot", name)
+	return false, nil
 }

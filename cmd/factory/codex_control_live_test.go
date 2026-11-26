@@ -19,6 +19,9 @@ import (
 )
 
 func TestControlV2LiveCorrectableInput(t *testing.T) {
+	if isolatedParallelTest(t) {
+		return
+	}
 	for _, tc := range []struct {
 		name, op, want string
 		planner        bool
@@ -76,6 +79,9 @@ func TestControlV2LiveCorrectableInput(t *testing.T) {
 }
 
 func TestControlV2LiveEventReplyAndReplay(t *testing.T) {
+	if isolatedParallelTest(t) {
+		return
+	}
 	for _, planner := range []bool{true, false} {
 		kind := "blocked_by"
 		if planner {
@@ -147,6 +153,9 @@ func TestControlV2LiveEventReplyAndReplay(t *testing.T) {
 }
 
 func TestControlV2LiveMissingEvidenceKeepsFailureStage(t *testing.T) {
+	if isolatedParallelTest(t) {
+		return
+	}
 	brain, record, _ := localReadAttempt(t, false)
 	dispatchActivate(t, brain, record)
 	ix, err := store.ReadIndex(brain)
@@ -179,6 +188,9 @@ func TestControlV2LiveMissingEvidenceKeepsFailureStage(t *testing.T) {
 }
 
 func TestControlV2LiveRelativeHelperOutput(t *testing.T) {
+	if isolatedParallelTest(t) {
+		return
+	}
 	brain, record, service, request := liveExplorerAdmissionAttempt(t)
 	request.OutputPath = "explore.v1.md"
 	data, id := writeInvocation(t, record, "relative-explorer", "helper_submit", request)

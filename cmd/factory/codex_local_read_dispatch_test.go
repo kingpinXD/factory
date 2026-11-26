@@ -238,6 +238,9 @@ func dispatchActivate(t *testing.T, brain string, record codex.Record) {
 }
 
 func TestCoordinatorContract2LocalReadsThroughDispatch(t *testing.T) {
+	if isolatedParallelTest(t) {
+		return
+	}
 	for _, op := range []string{"inbox", "file_read", "events", "plan_input", "brain_read", "epic_file", "lease_check", "query", "helper_result"} {
 		t.Run(op, func(t *testing.T) {
 			brain, record, jobID := localReadAttempt(t, op == "plan_input")
@@ -354,6 +357,9 @@ func TestCoordinatorContract2LocalReadsThroughDispatch(t *testing.T) {
 }
 
 func TestCoordinatorContract2DispatchRejectsObsoleteEffectRead(t *testing.T) {
+	if isolatedParallelTest(t) {
+		return
+	}
 	brain, record, _ := localReadAttempt(t, false)
 	request, err := json.Marshal(map[string]any{"tool": toolcontract.FactoryControl, "callId": "obsolete-effect", "threadId": record.ThreadID, "turnId": record.TurnID, "arguments": map[string]any{"op": "effect_result", "payload": map[string]string{"slot_id": strings.Repeat("a", 64)}}})
 	if err != nil {

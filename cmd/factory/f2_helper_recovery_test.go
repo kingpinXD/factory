@@ -68,8 +68,14 @@ func f2GoneProcess(t *testing.T) codex.ProcessIdentity {
 }
 
 func TestF2NativeHelperRecordedFailureRecovery(t *testing.T) {
+	if os.Getenv("FACTORY_ISOLATED_TEST") == "" {
+		t.Parallel()
+	}
 	for _, cancelled := range []bool{true, false} {
 		t.Run(fmt.Sprint("cancel=", cancelled), func(t *testing.T) {
+			if isolatedParallelTest(t) {
+				return
+			}
 			service, job := f1BoundHelper(t)
 			if _, ok := service.Authority.(helper.FailureSettlementAuthority); !ok {
 				t.Fatal("NativeAuthority cannot validate recorded helper failure settlement")

@@ -98,8 +98,26 @@ func f1HelperCall(t *testing.T, s helper.Service, j helper.Job, call string, op 
 	return code, data
 }
 
-func TestF1HelperV2KnowledgeCanCorrectAndContinue(t *testing.T) {
+func TestF1HelperV2(t *testing.T) {
+	if isolatedParallelTest(t) {
+		return
+	}
 	s, j := f1BoundHelper(t)
+	t.Run("TestF1HelperV2KnowledgeCanCorrectAndContinue", func(t *testing.T) {
+		testF1HelperV2KnowledgeCanCorrectAndContinue(t, s, j)
+	})
+	t.Run("TestF1HelperV2ResultWrongJobCanCorrect", func(t *testing.T) {
+		testF1HelperV2ResultWrongJobCanCorrect(t, s, j)
+	})
+	t.Run("TestF1HelperV2OtherInputRefusals", func(t *testing.T) {
+		testF1HelperV2OtherInputRefusals(t, s, j)
+	})
+	t.Run("TestF1HelperV2BrainIOIsFatalAndSanitized", func(t *testing.T) {
+		testF1HelperV2BrainIOIsFatalAndSanitized(t, s, j)
+	})
+}
+
+func testF1HelperV2KnowledgeCanCorrectAndContinue(t *testing.T, s helper.Service, j helper.Job) {
 	for _, dir := range []string{"memory", "docs", "repos", "skills/explore", "features/test"} {
 		if err := os.MkdirAll(filepath.Join(s.Brain, dir), 0700); err != nil {
 			t.Fatal(err)
@@ -161,8 +179,7 @@ func TestF1HelperV2KnowledgeCanCorrectAndContinue(t *testing.T) {
 	}
 }
 
-func TestF1HelperV2ResultWrongJobCanCorrect(t *testing.T) {
-	s, j := f1BoundHelper(t)
+func testF1HelperV2ResultWrongJobCanCorrect(t *testing.T, s helper.Service, j helper.Job) {
 	for n, p := range []map[string]any{{"job_id": "missing-job", "round": 1}, {"job_id": "bad/id", "round": 1}, {"job_id": j.ID, "round": 999}} {
 		code, data := f1HelperCall(t, s, j, "bad-result-"+strconv.Itoa(n), "result", p)
 		var failure codex.ToolFailure
@@ -176,8 +193,7 @@ func TestF1HelperV2ResultWrongJobCanCorrect(t *testing.T) {
 	}
 }
 
-func TestF1HelperV2OtherInputRefusals(t *testing.T) {
-	s, j := f1BoundHelper(t)
+func testF1HelperV2OtherInputRefusals(t *testing.T, s helper.Service, j helper.Job) {
 	cases := []struct {
 		op      string
 		payload any
@@ -220,11 +236,10 @@ func TestF1HelperV2OtherInputRefusals(t *testing.T) {
 	}
 }
 
-func TestF1HelperV2BrainIOIsFatalAndSanitized(t *testing.T) {
+func testF1HelperV2BrainIOIsFatalAndSanitized(t *testing.T, s helper.Service, j helper.Job) {
 	if os.Getuid() == 0 {
 		t.Skip("root bypasses permission fixture")
 	}
-	s, j := f1BoundHelper(t)
 	dir := filepath.Join(s.Brain, "docs")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)

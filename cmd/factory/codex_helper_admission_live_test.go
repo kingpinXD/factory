@@ -124,6 +124,9 @@ func liveExplorerAdmissionAtLease(t *testing.T, lease int, immutablePlan bool) (
 }
 
 func TestControlV2ExplorerAdmissionAfterSchedulerStart(t *testing.T) {
+	if isolatedParallelTest(t) {
+		return
+	}
 	brain, record, service, request := liveExplorerAdmissionAttempt(t)
 	data, _ := writeInvocation(t, record, "explorer-submit", "helper_submit", request)
 	var accepted helper.Accepted

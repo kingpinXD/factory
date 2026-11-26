@@ -129,9 +129,9 @@ func TestCodexKnowledgeBudgetBoundariesPreserveSharedErrors(t *testing.T) {
 	}{
 		{"one_byte_budget", 2, 1, true, false}, {"actual_live_shape", 18072, 18000, true, false},
 		{"exact_requested", 18000, 18000, false, true}, {"last_smaller_budget", 65536, 65535, true, false},
-		{"exact_hardcap", 65536, 65536, false, true}, {"over_hardcap", 65537, 65536, false, false},
-		{"over_hardcap_small_request", 65537, 18000, false, false}, {"invalid_zero", 2, 0, false, false},
-		{"invalid_large_limit", 2, 65537, false, false},
+		{"exact_hardcap", 65536, 65536, false, true}, {"over_hardcap", 65537, 65536, true, false},
+		{"over_hardcap_small_request", 65537, 18000, true, false}, {"invalid_zero", 2, 0, true, false},
+		{"invalid_large_limit", 2, 65537, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			brain, err := filepath.EvalSymlinks(t.TempDir())
@@ -148,8 +148,18 @@ func TestCodexKnowledgeBudgetBoundariesPreserveSharedErrors(t *testing.T) {
 			text, err := codexBrainRead(brain, "docs/lang.md", tc.limit)
 			var input *codex.ToolInputError
 			if tc.correctable {
-				if !errors.As(err, &input) || input.Message != knowledgeBudgetMessage || text != "" {
+				wantMessage := knowledgeBudgetMessage
+				if tc.size > brainReadLimit {
+					wantMessage = "knowledge file exceeds the 65536 byte limit; use a smaller knowledge file; no content was returned"
+				}
+				if tc.limit < 1 || tc.limit > brainReadLimit {
+					wantMessage = "brain_read max_bytes must be between 1 and 65536"
+				}
+				if !errors.As(err, &input) || input.Message != wantMessage || text != "" {
 					t.Fatalf("valid read budget not corrective: textbytes=%d err=%v", len(text), err)
+				}
+				if tc.size <= brainReadLimit && tc.limit > 0 && tc.limit < brainReadLimit && input.Message != knowledgeBudgetMessage {
+					t.Fatalf("lost smaller-budget retry instruction: %v", err)
 				}
 			} else if tc.success {
 				if err != nil || text != want {

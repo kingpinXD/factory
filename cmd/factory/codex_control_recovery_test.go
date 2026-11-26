@@ -22,7 +22,7 @@ import (
 	"github.com/kingpinXD/factory/internal/store"
 )
 
-func TestCodexToneGuideIsExactAndLegacyStaysClosed(t *testing.T) {
+func TestCodexToneGuideUsesSharedExactAllowlist(t *testing.T) {
 	s, _, record, _ := recoveryCoordinator(t)
 	guide := filepath.Join(s.Brain, "memory/tone_guide.md")
 	if err := os.MkdirAll(filepath.Dir(guide), 0700); err != nil {
@@ -38,8 +38,8 @@ func TestCodexToneGuideIsExactAndLegacyStaysClosed(t *testing.T) {
 	if code != 0 || json.Unmarshal(data, &got) != nil || got.Text != "approved writing guide" {
 		t.Fatalf("exact tone guide denied: %d %s", code, data)
 	}
-	if _, err := brainRead(s.Brain, "memory/tone_guide.md", brainReadLimit); err == nil || err.Error() != "knowledge path not allowed" {
-		t.Fatalf("legacy allowlist changed: %v", err)
+	if text, err := brainRead(s.Brain, "memory/tone_guide.md", brainReadLimit); err != nil || text != "approved writing guide" {
+		t.Fatalf("shared allowlist denied tone guide: %q %v", text, err)
 	}
 	if err := os.WriteFile(filepath.Join(s.Brain, "memory/other.md"), []byte("outside the allowed guide"), 0600); err != nil {
 		t.Fatal(err)
@@ -246,10 +246,10 @@ func TestCodexToneGuideKeepsFileAndAuthorityGuards(t *testing.T) {
 				}
 			}
 			code, data := recoveryCall(t, s, record, "brain_read", map[string]any{"path": "memory/tone_guide.md"})
-			if kind == "missing" {
+			if kind != "stale_turn" && kind != "closed_session" {
 				var failure codex.ToolFailure
-				if code != 0 || json.Unmarshal(data, &failure) != nil || !strings.Contains(failure.ToolError, "does not exist") {
-					t.Fatalf("missing guide was invented/fatal: %d %s", code, data)
+				if code != 0 || json.Unmarshal(data, &failure) != nil || failure.ToolError == "" {
+					t.Fatalf("refused guide returned content or ended turn: %d %s", code, data)
 				}
 			} else if code == 0 {
 				t.Fatalf("tone guide softened %s: %s", kind, data)

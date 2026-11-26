@@ -50,7 +50,7 @@ func TestCodexMissingKnowledgeReadCanContinue(t *testing.T) {
 	}
 }
 
-func TestCodexMissingKnowledgeKeepsSecurityFailuresFatal(t *testing.T) {
+func TestCodexKnowledgeRefusalsKeepHostFailuresFatal(t *testing.T) {
 	for _, kind := range []string{"absolute", "traversal", "credential", "hidden", "noncanonical", "outside_allowlist", "missing_root", "dangling_file", "dangling_parent", "symlink_parent", "regular_parent", "permission", "hard_read_bound"} {
 		t.Run(kind, func(t *testing.T) {
 			brain, err := filepath.EvalSymlinks(t.TempDir())
@@ -104,10 +104,11 @@ func TestCodexMissingKnowledgeKeepsSecurityFailuresFatal(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, err = codexBrainRead(brain, path, limit)
+			text, readErr := codexBrainRead(brain, path, limit)
 			var input *codex.ToolInputError
-			if err == nil || errors.As(err, &input) {
-				t.Fatalf("unsafe or unknown failure became recoverable: %v", err)
+			correctable := kind != "missing_root" && kind != "permission"
+			if readErr == nil || text != "" || errors.As(readErr, &input) != correctable {
+				t.Fatalf("wrong refusal/host classification: text=%q err=%v", text, readErr)
 			}
 		})
 	}
@@ -179,10 +180,15 @@ func TestCodexHelperMissingKnowledgeCLIUsesBoundAuthority(t *testing.T) {
 		if code != 0 || json.Unmarshal(data, &read) != nil || read.Text != "available" {
 			return result, fmt.Errorf("read did not continue: %d %s", code, data)
 		}
+		for _, path := range []string{"repos/credentials.md", "/outside.md"} {
+			code, data := knowledgeCLI(t, args, knowledgeEnvelope("factory_helper", "brain_read", path, result.ConversationID, result.TurnID))
+			var failure codex.ToolFailure
+			if code != 0 || json.Unmarshal(data, &failure) != nil || failure.ToolError != "knowledge path must name an allowed regular markdown file without symlinks; correct the path; no content was returned" {
+				return result, fmt.Errorf("knowledge refusal aborted helper or returned content: %d %s", code, data)
+			}
+		}
 		for _, bad := range []map[string]any{
-			knowledgeEnvelope("factory_helper", "brain_read", "repos/credentials.md", result.ConversationID, result.TurnID),
 			knowledgeEnvelope("factory_helper", "brain_read", "repos/absent.md", "wrong-thread", result.TurnID),
-			knowledgeEnvelope("factory_helper", "brain_read", "/outside.md", result.ConversationID, result.TurnID),
 		} {
 			if code, _ := knowledgeCLI(t, args, bad); code == 0 {
 				return result, fmt.Errorf("unsafe scoped read became recoverable")
@@ -267,8 +273,9 @@ func TestCodexCoordinatorMissingKnowledgeCLIUsesBoundAuthority(t *testing.T) {
 	if code != 0 || json.Unmarshal(data, &failure) != nil || failure.ToolError == "" {
 		t.Fatalf("coordinator missing knowledge aborted CLI: %d %s", code, data)
 	}
+	code, data = knowledgeCLI(t, args, knowledgeEnvelope("factory_control", "brain_read", "repos/credentials.md", "thread", "turn"))
+	requireToolFailure(t, code, data, "knowledge path must name an allowed regular markdown file without symlinks; correct the path; no content was returned")
 	for _, bad := range []map[string]any{
-		knowledgeEnvelope("factory_control", "brain_read", "repos/credentials.md", "thread", "turn"),
 		knowledgeEnvelope("factory_control", "brain_read", "repos/absent.md", "thread", "stale-turn"),
 		knowledgeEnvelope("factory_control", "file_read", "not-an-output.md", "thread", "turn"),
 	} {

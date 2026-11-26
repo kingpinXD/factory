@@ -134,6 +134,10 @@ func runCodexControl(args []string, stdout, stderr io.Writer) int {
 	} else {
 		out, err = coordinatorControl(ctx, *brain, *id, data)
 	}
+	if *job != "" && err != nil {
+		_ = json.NewEncoder(stdout).Encode(codex.HelperToolFailureResponse(err))
+		return 1
+	}
 	return jsonReply(stdout, stderr, out, err)
 }
 

@@ -13,6 +13,7 @@ const diagnosticEventLimit = 64
 type hostFailure struct {
 	Stage        string              `json:"stage"`
 	Kind         string              `json:"kind"`
+	SubReason    string              `json:"sub_reason,omitempty"`
 	Code         int                 `json:"code,omitempty"`
 	Cancellation string              `json:"cancellation,omitempty"`
 	Protocol     protocolDiagnostics `json:"protocol"`
@@ -38,6 +39,9 @@ func describeHostFailure(stage string, err error, diagnostics protocolDiagnostic
 		failure.Kind, failure.Code = "provider_error", rpc.Code
 	case errors.As(err, &errno):
 		failure.Kind, failure.Code = "system_error", int(errno)
+	}
+	if stage == "tool_factory_helper" && failure.Kind == "operation_failed" {
+		failure.SubReason = helperToolFailureReason(err)
 	}
 	return failure
 }

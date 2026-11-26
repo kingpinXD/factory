@@ -531,6 +531,9 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 		cmd.Stdout = out
 		cmd.WaitDelay = time.Second
 		if err := cmd.Run(); err != nil {
+			if call.Tool == "factory_helper" {
+				err = decodeHelperToolFailure(out.Bytes(), err)
+			}
 			return fmt.Errorf("Codex helper scoped operation failed: %w", err)
 		}
 		var failure ToolFailure

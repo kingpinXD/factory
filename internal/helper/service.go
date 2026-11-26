@@ -74,7 +74,7 @@ func validateRequest(r Request) error {
 		return fmt.Errorf("unsupported existing PR revision authority")
 	}
 	if r.SchemaVersion != 1 || !validToken(r.RequestKey) || !validToken(r.OwnerID) || !validToken(r.Component) || strings.TrimSpace(r.Prompt) == "" {
-		return fmt.Errorf("invalid helper request")
+		return &toolcontract.ToolInputError{Message: "invalid helper request"}
 	}
 	for _, v := range []string{r.WorkID, r.SetID, r.ParentJobID} {
 		if v != "" && !validToken(v) {
@@ -383,7 +383,7 @@ func (s Service) Jobs() ([]Job, error) {
 func (s Service) Job(id string) (Job, error) {
 	var out Job
 	if !validToken(id) {
-		return out, fmt.Errorf("invalid job ID")
+		return out, &toolcontract.ToolInputError{Message: "invalid job ID"}
 	}
 	err := s.transaction(context.Background(), false, func(db *ledger) error {
 		r, e := lookup(db, id)
@@ -397,7 +397,7 @@ func (s Service) Job(id string) (Job, error) {
 func (s Service) Result(id string, round int) (RoundResult, error) {
 	var out RoundResult
 	if !validToken(id) || round < 1 {
-		return out, fmt.Errorf("invalid result ID or round")
+		return out, &toolcontract.ToolInputError{Message: "invalid result ID or round"}
 	}
 	err := s.transaction(context.Background(), false, func(db *ledger) error {
 		var err error
@@ -499,7 +499,7 @@ func (s Service) Yield(ctx context.Context, id string, children []string) error 
 
 func validateYieldChildren(children []string) error {
 	if !uniqueIDs(children) {
-		return fmt.Errorf("invalid/duplicate children")
+		return &toolcontract.ToolInputError{Message: "invalid/duplicate children"}
 	}
 	return nil
 }
@@ -514,7 +514,7 @@ func (s Service) yieldLocked(ctx context.Context, db *ledger, id string, childre
 	}
 	q := r.Rounds[r.Job.Round]
 	if !sameIDs(q.Children, children) || len(children) == 0 {
-		return fmt.Errorf("yield must name every submitted child")
+		return &toolcontract.ToolInputError{Message: "yield must name every submitted child"}
 	}
 	if r.Job.State != "running" && r.Job.State != "yielding" {
 		return fmt.Errorf("yield requires active turn")
@@ -538,7 +538,7 @@ func (s Service) Continue(ctx context.Context, id string, req ContinueRequest) (
 
 func validateContinuationRequest(req ContinueRequest) error {
 	if req.SchemaVersion != 1 || !validToken(req.RequestKey) || req.ExpectedRound < 1 || strings.TrimSpace(req.Prompt) == "" || !uniqueIDs(req.AcknowledgedChildren) {
-		return fmt.Errorf("invalid continuation")
+		return &toolcontract.ToolInputError{Message: "invalid continuation"}
 	}
 	return nil
 }
@@ -615,7 +615,7 @@ func (s Service) continueLocked(ctx context.Context, db *ledger, id string, req 
 			}
 		}
 		if !sameIDs(failed, req.AcknowledgedChildren) {
-			return fmt.Errorf("acknowledge all failed children exactly")
+			return &toolcontract.ToolInputError{Message: "acknowledge all failed children exactly"}
 		}
 		var c blueprint.Component
 		if err = strictDecode(r.Component, &c); err != nil {
@@ -643,7 +643,7 @@ func (s Service) continueLocked(ctx context.Context, db *ledger, id string, req 
 		output := req.OutputPath
 		if q.Result.OutputFile == "" {
 			if output != "" && output != q.Output {
-				return fmt.Errorf("unpublished output reservation must be retained")
+				return &toolcontract.ToolInputError{Message: "unpublished output reservation must be retained"}
 			}
 			output = q.Output
 		} else {

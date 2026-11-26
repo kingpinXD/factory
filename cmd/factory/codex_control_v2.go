@@ -601,6 +601,15 @@ func helperControlV2(ctx context.Context, brain, id string, generation, round in
 	if err := recheckHelperV2(ctx, brain, service, job, call); err != nil {
 		return nil, err
 	}
+	if invocation.Tool == toolcontract.FactoryHelper && envelope.Op == "continue" {
+		next, ok := input.(*toolcontract.ContinueInput)
+		if !ok {
+			return nil, effects.ErrEvidence
+		}
+		if _, err := helperControlTarget(service, job, next.JobID, "continue"); err != nil {
+			return correctedControlReply(err)
+		}
+	}
 	originalRef, err := controlrecord.StoreOriginal(brain, original)
 	if err != nil {
 		return nil, err

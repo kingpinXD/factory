@@ -26,6 +26,9 @@ import (
 )
 
 func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "codex-control" && os.Getenv("FACTORY_F1_CLI") == "1" {
+		os.Exit(runCodexControl(os.Args[2:], os.Stdout, os.Stderr))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "effect-dispatch" && os.Getenv("FACTORY_E6_TEST_DISPATCH") == "1" {
 		if os.Getenv("GH_TOKEN") != "" || os.Getenv("GITHUB_TOKEN") != "" || os.Getenv("GH_CONFIG_DIR") != "/dev/null" || os.Getenv("GH_HOST") != "github.com" {
 			os.Exit(91)

@@ -225,6 +225,9 @@ func managedControl(ctx context.Context, s helper.Service, id string, generation
 	}
 	j, admissionErr := s.ManagedAdmission(ctx, id, generation)
 	if req.Op == "lease_check" {
+		if err := codex.ValidateHelperControlInput(data); err != nil {
+			return nil, err
+		}
 		if err := strictInput(req.Payload, &struct{}{}); err != nil {
 			return nil, err
 		}
@@ -232,6 +235,9 @@ func managedControl(ctx context.Context, s helper.Service, id string, generation
 	}
 	if admissionErr != nil {
 		return nil, admissionErr
+	}
+	if err := codex.ValidateHelperControlInput(data); err != nil {
+		return nil, err
 	}
 	switch req.Op {
 	case "submit":
@@ -248,12 +254,9 @@ func managedControl(ctx context.Context, s helper.Service, id string, generation
 		if err := strictInput(req.Payload, &payload); err != nil {
 			return nil, err
 		}
-		child, err := s.Job(payload.JobID)
+		child, err := helperControlTarget(s, j, payload.JobID, "continue")
 		if err != nil {
 			return nil, err
-		}
-		if child.Request.ParentJobID != j.ID || child.Scope.Authorization() != j.Scope.Authorization() {
-			return nil, fmt.Errorf("foreign continuation")
 		}
 		return s.Continue(ctx, child.ID, payload.Request)
 	case "result":
@@ -264,17 +267,7 @@ func managedControl(ctx context.Context, s helper.Service, id string, generation
 		if err := strictInput(req.Payload, &payload); err != nil {
 			return nil, err
 		}
-		child, err := s.Job(payload.JobID)
-		if err != nil {
-			return nil, err
-		}
-		if child.ID != j.ID && child.Request.ParentJobID != j.ID {
-			return nil, fmt.Errorf("foreign result")
-		}
-		if child.Scope.Authorization() != j.Scope.Authorization() {
-			return nil, fmt.Errorf("foreign result scope")
-		}
-		result, err := s.Result(child.ID, payload.Round)
+		result, err := helperControlResult(s, j, payload.JobID, payload.Round)
 		if err != nil {
 			return nil, err
 		}
@@ -286,7 +279,7 @@ func managedControl(ctx context.Context, s helper.Service, id string, generation
 		if err != nil {
 			return nil, err
 		}
-		text, err := brainRead(s.Brain, payload.Path, payload.MaxBytes)
+		text, err := codexBrainRead(s.Brain, payload.Path, payload.MaxBytes)
 		return map[string]any{"schema_version": 1, "op": "brain_read", "text": text}, err
 	case "inbox":
 		if err := strictInput(req.Payload, &struct{}{}); err != nil {
@@ -311,7 +304,7 @@ func managedControl(ctx context.Context, s helper.Service, id string, generation
 			return nil, err
 		}
 		if strings.ContainsAny(payload.Text, "\r\n") || len(payload.Text) > 16384 || strings.ContainsAny(payload.Key, "\r\n") {
-			return nil, fmt.Errorf("invalid event payload")
+			return nil, &codex.ToolInputError{Message: "event text must be one line of at most 16384 bytes and key must be one line"}
 		}
 		target := j.Scope.WorkID
 		if target == "" {
@@ -330,6 +323,32 @@ func managedControl(ctx context.Context, s helper.Service, id string, generation
 	default:
 		return nil, fmt.Errorf("unsupported managed control operation")
 	}
+}
+
+func helperControlTarget(s helper.Service, parent helper.Job, targetID, op string) (helper.Job, error) {
+	target, err := s.Job(targetID)
+	if errors.Is(err, helper.ErrNotFound) {
+		return helper.Job{}, &codex.ToolInputError{Message: "helper job does not exist; use an existing job ID returned by submit"}
+	}
+	if err != nil {
+		return helper.Job{}, err
+	}
+	if target.Scope.Authorization() != parent.Scope.Authorization() || target.Request.ParentJobID != parent.ID && (op != "result" || target.ID != parent.ID) {
+		return helper.Job{}, &codex.ToolInputError{Message: "foreign helper target; use this helper's own result or a direct child job with the same scope; continue requires a direct child"}
+	}
+	return target, nil
+}
+
+func helperControlResult(s helper.Service, parent helper.Job, targetID string, round int) (helper.RoundResult, error) {
+	target, err := helperControlTarget(s, parent, targetID, "result")
+	if err != nil {
+		return helper.RoundResult{}, err
+	}
+	result, err := s.Result(target.ID, round)
+	if errors.Is(err, helper.ErrNotFound) {
+		return helper.RoundResult{}, &codex.ToolInputError{Message: "helper round does not exist; use a stored round returned by submit or continue"}
+	}
+	return result, err
 }
 
 const brainReadLimit = 64 * 1024
@@ -359,39 +378,87 @@ func decodeBrainRead(data []byte) (brainReadRequest, error) {
 	return req, nil
 }
 func brainRead(brain, path string, maxBytes int) (string, error) {
-	return readBrainKnowledge(brain, path, maxBytes, false)
+	return readBrainKnowledge(brain, path, maxBytes)
 }
 
-func readBrainKnowledge(brain, path string, maxBytes int, allowToneGuide bool) (string, error) {
-	if maxBytes < 1 || maxBytes > brainReadLimit {
-		return "", fmt.Errorf("invalid read limit")
+type knowledgeReadRefusal struct{ cause error }
+
+func (e *knowledgeReadRefusal) Error() string { return e.cause.Error() }
+func (e *knowledgeReadRefusal) Unwrap() error { return e.cause }
+
+type knowledgeReadMissing struct{ cause error }
+
+func (e *knowledgeReadMissing) Error() string { return e.cause.Error() }
+func (e *knowledgeReadMissing) Unwrap() error { return e.cause }
+
+func readBrainKnowledge(brain, path string, maxBytes int) (string, error) {
+	refuse := func(message string) (string, error) {
+		return "", &knowledgeReadRefusal{cause: errors.New(message)}
 	}
-	if filepath.IsAbs(path) || filepath.Clean(path) != path || !strings.HasSuffix(path, ".md") {
-		return "", fmt.Errorf("canonical markdown path required")
+	if maxBytes < 1 || maxBytes > brainReadLimit {
+		return refuse("invalid read limit")
+	}
+	if filepath.IsAbs(path) || filepath.Clean(path) != path || !strings.HasSuffix(path, ".md") || strings.ContainsRune(path, '\x00') {
+		return refuse("canonical markdown path required")
 	}
 	first, _, _ := strings.Cut(path, "/")
-	if path != "AGENTS.md" && first != "repos" && first != "docs" && first != "skills" && first != "features" && !(allowToneGuide && path == "memory/tone_guide.md") {
-		return "", fmt.Errorf("knowledge path not allowed")
+	if path != "AGENTS.md" && first != "repos" && first != "docs" && first != "skills" && first != "features" && path != "memory/tone_guide.md" {
+		return refuse("knowledge path not allowed")
 	}
 	for _, part := range strings.Split(path, "/") {
 		if part == ".." || strings.HasPrefix(part, ".") || strings.Contains(strings.ToLower(part), "credential") || part == "auth" {
-			return "", fmt.Errorf("knowledge path not allowed")
+			return refuse("knowledge path not allowed")
 		}
 	}
 	root, err := filepath.EvalSymlinks(brain)
 	if err != nil {
 		return "", err
 	}
-	full := filepath.Join(root, path)
+	info, err := os.Lstat(root)
+	if err != nil {
+		return "", err
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("knowledge root is not a directory")
+	}
+	full := root
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
+		full = filepath.Join(full, part)
+		info, err = os.Lstat(full)
+		if os.IsNotExist(err) {
+			return "", &knowledgeReadMissing{cause: err}
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return refuse("knowledge symlink rejected")
+		}
+		if i < len(parts)-1 && !info.IsDir() || i == len(parts)-1 && !info.Mode().IsRegular() {
+			return refuse("artifact exceeds limit or is not regular")
+		}
+	}
 	real, err := filepath.EvalSymlinks(full)
 	if err != nil {
 		return "", err
 	}
 	if real != full {
-		return "", fmt.Errorf("knowledge symlink rejected")
+		return refuse("knowledge symlink rejected")
 	}
 	data, err := boundedFile(real, maxBytes)
-	return string(data), err
+	if err != nil {
+		var budget *fileReadBudgetError
+		var refusal *fileReadRefusalError
+		if errors.As(err, &budget) || errors.As(err, &refusal) {
+			return "", &knowledgeReadRefusal{cause: err}
+		}
+		if os.IsNotExist(err) {
+			return "", &knowledgeReadMissing{cause: err}
+		}
+		return "", err
+	}
+	return string(data), nil
 }
 func boundedFile(path string, limit int) ([]byte, error) {
 	f, err := os.Open(path)
@@ -401,6 +468,10 @@ func boundedFile(path string, limit int) ([]byte, error) {
 	defer f.Close()
 	return boundedFileContents(f, limit)
 }
+
+type fileReadRefusalError struct{ message string }
+
+func (e *fileReadRefusalError) Error() string { return e.message }
 
 type fileReadBudgetError struct {
 	Size  int64
@@ -420,16 +491,19 @@ func boundedFileContents(f boundedFileReader, limit int) ([]byte, error) {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("artifact exceeds limit or is not regular")
+		return nil, &fileReadRefusalError{message: "artifact exceeds limit or is not regular"}
 	}
 	if st.Size() > int64(limit) {
 		return nil, &fileReadBudgetError{Size: st.Size(), Limit: limit}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if len(data) > limit {
-		return nil, fmt.Errorf("artifact exceeds limit")
+		return nil, &fileReadRefusalError{message: "artifact exceeds limit"}
 	}
-	return data, err
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
 }
 
 type transportedResult struct {

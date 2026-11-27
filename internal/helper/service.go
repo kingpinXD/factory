@@ -673,7 +673,7 @@ func (s Service) continueLocked(ctx context.Context, db *ledger, id string, req 
 		if r.Job.Request.ParentJobID == "" {
 			step, err = s.resolveStep(ctx, r.Job.Scope, r.Job.Request.Component)
 			if err != nil {
-				return err
+				return stepErrorForJob(err, r.Job)
 			}
 			if err = checkDispatch(db, r.Job.Scope, step, r.Job.ID); err != nil {
 				return err
@@ -728,7 +728,7 @@ func (s Service) checkStart(ctx context.Context, j Job) error {
 
 func (s Service) checkNewRound(ctx context.Context, j Job) error {
 	if a, ok := s.Authority.(NewRoundAuthority); ok {
-		return a.CheckNewRound(ctx, j)
+		return stepErrorForJob(a.CheckNewRound(ctx, j), j)
 	}
 	return nil
 }

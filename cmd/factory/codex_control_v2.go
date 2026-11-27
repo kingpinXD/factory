@@ -553,6 +553,7 @@ func localControlInputV2(ctx context.Context, brain string, spec session.Spec, o
 	return result, nil
 }
 func correctedControlReply(err error) (any, error) {
+	err = codexHelperInputError(err)
 	var input *toolcontract.ToolInputError
 	if errors.As(err, &input) {
 		return toolcontract.ToolFailure{ToolError: input.Message, Code: "invalid_input"}, nil

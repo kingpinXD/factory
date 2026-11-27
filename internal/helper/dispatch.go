@@ -2,6 +2,7 @@ package helper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -66,6 +67,16 @@ func (s Service) resolveStep(ctx context.Context, scope Scope, component string)
 		return nil, fmt.Errorf("invalid authoritative dispatch step")
 	}
 	return &b, nil
+}
+
+func stepErrorForJob(err error, j Job) error {
+	var inactive *InactiveStepError
+	if errors.As(err, &inactive) {
+		copy := *inactive
+		copy.JobID, copy.Round = j.ID, j.Round
+		return &copy
+	}
+	return err
 }
 
 func occupied(r *jobRecord) error { return &DispatchOccupiedError{r.Job.ID, r.Job.Round, r.Job.State} }

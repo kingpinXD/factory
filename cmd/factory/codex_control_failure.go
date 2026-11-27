@@ -9,9 +9,17 @@ import (
 	"github.com/kingpinXD/factory/internal/toolcontract"
 )
 
-// Only checks before effect execution can report a safely correctable refusal.
+// Admission checks can report a safely correctable refusal. A lifecycle busy
+// error also proves that the locked event callback did not execute.
 func controlAdmissionFailure(stage string, cause error) (failure toolcontract.ToolFailure, correctable bool) {
-	if stage == "helper_continue" {
+	if stage == "event_execution" {
+		var busy *helper.ManagedLifecycleBusyError
+		if !errors.As(cause, &busy) {
+			return toolcontract.ToolFailure{}, false
+		}
+	}
+	if stage == "helper_continue" || stage == "event_execution" {
+		cause = codexHelperInputError(cause)
 		var input *toolcontract.ToolInputError
 		if errors.As(cause, &input) {
 			return toolcontract.ToolFailure{Code: "invalid_input", ToolError: input.Message}, true
@@ -23,6 +31,7 @@ func controlAdmissionFailure(stage string, cause error) (failure toolcontract.To
 	default:
 		return toolcontract.ToolFailure{}, false
 	}
+	cause = codexHelperInputError(cause)
 	check := helper.ControlAdmissionSubReason(cause)
 	defer func() {
 		if correctable && check != "" {

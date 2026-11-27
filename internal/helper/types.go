@@ -161,9 +161,18 @@ func (*RoundMismatchError) Error() string { return ErrConflict.Error() }
 func (*RoundMismatchError) Unwrap() error { return ErrConflict }
 
 type ManagedLifecycleBusyError struct {
-	JobID string
-	Round int
+	JobID     string
+	Round     int
+	WorkID    string
+	WorkState string
 }
+
+type InactiveStepError struct {
+	WorkID, WorkState, Component, JobID string
+	Round                               int
+}
+
+func (e *InactiveStepError) Error() string { return "work phase has no root helper: " + e.WorkState }
 
 func (*ManagedLifecycleBusyError) Error() string { return "managed lifecycle belongs to the runner" }
 

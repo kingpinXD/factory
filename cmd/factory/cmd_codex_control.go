@@ -200,16 +200,13 @@ func coordinatorControl(ctx context.Context, brain, id string, data []byte) (any
 	}
 	out, err := scopedCoordinatorControl(ctx, brain, spec, req)
 	if err != nil {
-		var busy *helper.ManagedLifecycleBusyError
-		if (req.Op == "file_write" || req.Op == "event") && errors.As(err, &busy) {
-			return codex.ToolFailure{ToolError: fmt.Sprintf("managed helper %s round %d is unsettled; no file or lifecycle event was written; inspect this helper_result and hold for settled stop/publication proof before any later request", busy.JobID, busy.Round)}, nil
-		}
+		err = codexHelperInputError(err)
 		var read *githubReadUnavailable
 		if strings.HasPrefix(req.Op, "github_") && errors.As(err, &read) {
 			return codex.ToolFailure{ToolError: "GitHub evidence is unknown because this read failed. Use other scoped reads or the existing helper's authorized contained read-only preflight under current authority. Do not infer absence or repeat an uncertain write from this failure."}, nil
 		}
 		var input *codex.ToolInputError
-		if (req.Op == "brain_read" || req.Op == "helper_submit" || req.Op == "helper_continue" || req.Op == "helper_result" || req.Op == "github_base" || req.Op == "event") && errors.As(err, &input) {
+		if (req.Op == "file_write" || req.Op == "brain_read" || req.Op == "helper_submit" || req.Op == "helper_continue" || req.Op == "helper_result" || req.Op == "github_base" || req.Op == "event") && errors.As(err, &input) {
 			return codex.ToolFailure{ToolError: input.Message}, nil
 		}
 		return nil, err
@@ -531,6 +528,21 @@ func codexHelperInputError(err error) error {
 			return errors.Join(err, converted)
 		}
 		return converted
+	}
+	var busy *helper.ManagedLifecycleBusyError
+	if errors.As(err, &busy) {
+		return inputError(fmt.Sprintf("managed helper %s round %d for work %s (state %s) is unsettled; inspect helper_result for this job and round, then wait for confirmed writer and descendant stop and publication recovery; retry the planner lifecycle request only after quiescence is validated; no file or lifecycle event was written", busy.JobID, busy.Round, busy.WorkID, busy.WorkState))
+	}
+	var inactive *helper.InactiveStepError
+	if errors.As(err, &inactive) {
+		next := "wait for the owning coordinator or user to clear the work hold"
+		if inactive.WorkState == "rechecking" {
+			next = "the planner must finish the epic recheck; wait for the program to restore the active work phase"
+		}
+		if inactive.JobID != "" {
+			return inputError(fmt.Sprintf("helper %s round %d for work %s cannot continue in work state %s; %s, then use helper_continue for this same job with expected_round %d and its retained output reservation; no helper round was admitted", inactive.JobID, inactive.Round, inactive.WorkID, inactive.WorkState, next, inactive.Round))
+		}
+		return inputError(fmt.Sprintf("work %s has no active %s helper step in work state %s; %s before submitting a helper; no helper was admitted", inactive.WorkID, inactive.Component, inactive.WorkState, next))
 	}
 	if errors.Is(err, helper.ErrOutputPath) {
 		return inputError("file output requires a canonical absolute output_path under the work directory; this request was not admitted")

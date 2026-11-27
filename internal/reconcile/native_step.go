@@ -35,7 +35,7 @@ func nativeStepFromHistory(id string, evs []events.Event, b *blueprint.Blueprint
 func nativeStepFromHistoryWithVerification(id string, evs []events.Event, b *blueprint.Blueprint, component string, after int, history map[string][]events.Event, epic, set string, verification *nativeVerificationReplay) (helper.StepBasis, error) {
 	var out helper.StepBasis
 	if len(evs) == 0 || after < 0 || after > len(evs) {
-		return out, fmt.Errorf("work step history incomplete")
+		return out, fmt.Errorf("%w: work step history incomplete", effects.ErrEvidence)
 	}
 	machine := b.Machines[blueprint.MachineWork]
 	var phase nativePhase
@@ -43,35 +43,35 @@ func nativeStepFromHistoryWithVerification(id string, evs []events.Event, b *blu
 	var cur fsm.Cur
 	for i, ev := range evs {
 		if ev.Seq != i+1 {
-			return out, fmt.Errorf("work step sequence incomplete")
+			return out, fmt.Errorf("%w: work step sequence incomplete", effects.ErrEvidence)
 		}
 		if ev.Kind != events.KindTransition {
 			continue
 		}
 		if ev.Sender != events.SenderProgram {
-			return out, fmt.Errorf("work step transition is not programme-owned")
+			return out, fmt.Errorf("%w: work step transition is not programme-owned", effects.ErrEvidence)
 		}
 		if _, ok := machine.States[ev.To]; !ok {
-			return out, fmt.Errorf("work step state unknown")
+			return out, fmt.Errorf("%w: work step state unknown", effects.ErrEvidence)
 		}
 		entry := fmt.Sprintf("%s#%d", id, ev.Seq)
 		if phase.state == "" {
 			if ev.From != "" {
-				return out, fmt.Errorf("work step registration missing")
+				return out, fmt.Errorf("%w: work step registration missing", effects.ErrEvidence)
 			}
 			phase = nativePhase{state: ev.To, entry: entry}
 			cur = fsm.Cur{State: ev.To, Prev: ev.Prev, Attempt: ev.Attempt}
 			if len(ev.Prev) != 0 {
-				return out, fmt.Errorf("work registration return stack invalid")
+				return out, fmt.Errorf("%w: work registration return stack invalid", effects.ErrEvidence)
 			}
 			continue
 		}
 		if ev.From != phase.state {
-			return out, fmt.Errorf("work step transition history changed")
+			return out, fmt.Errorf("%w: work step transition history changed", effects.ErrEvidence)
 		}
 		if ev.From == ev.To && strings.HasPrefix(ev.TriggerRef, timeoutRef) {
 			if machine.States[ev.From].OnTimeout != ev.From || ev.Attempt != cur.Attempt+1 || !slices.Equal(ev.Prev, cur.Prev) {
-				return out, fmt.Errorf("work step self-timeout unsupported")
+				return out, fmt.Errorf("%w: work step self-timeout unsupported", effects.ErrEvidence)
 			}
 			cur.Attempt = ev.Attempt
 			continue
@@ -112,7 +112,7 @@ func nativeStepFromHistoryWithVerification(id string, evs []events.Event, b *blu
 		cur = fsm.Cur{State: ev.To, Prev: ev.Prev, Attempt: ev.Attempt}
 		if back {
 			if len(stack) == 0 {
-				return out, fmt.Errorf("work step return frame missing")
+				return out, fmt.Errorf("%w: work step return frame missing", effects.ErrEvidence)
 			}
 			phase = stack[len(stack)-1]
 			stack = stack[:len(stack)-1]
@@ -130,7 +130,7 @@ func nativeStepFromHistoryWithVerification(id string, evs []events.Event, b *blu
 		next := nativePhase{state: ev.To, entry: entry, implementation: phase.implementation}
 		if ev.To == "plan_review" {
 			if ev.From != "planning" || !nativeConsumedEnd(evs, ev, "plan", nativeEntrySequence(phase.entry)) {
-				return out, fmt.Errorf("plan review lacks consumed planning lineage")
+				return out, fmt.Errorf("%w: plan review lacks consumed planning lineage", effects.ErrEvidence)
 			}
 			next.plan = phase.entry
 		}
@@ -140,7 +140,7 @@ func nativeStepFromHistoryWithVerification(id string, evs []events.Event, b *blu
 		}
 		if ev.From == "implementing" && ev.To == "verifying" {
 			if !nativeConsumedEnd(evs, ev, "implement", reportAfter) {
-				return out, fmt.Errorf("verification lacks fresh implementation report")
+				return out, fmt.Errorf("%w: verification lacks fresh implementation report", effects.ErrEvidence)
 			}
 			next.implementation = ""
 			if ev.Seq > after {
@@ -149,12 +149,12 @@ func nativeStepFromHistoryWithVerification(id string, evs []events.Event, b *blu
 		}
 		if ev.From == "verifying" && (ev.To == "implementing" || ev.To == "pr_open") && verification != nil && ev.Seq > verification.modernAfter {
 			if !nativeConsumedVerification(verification, ev, phase.entry, reportAfter) {
-				return out, fmt.Errorf("verification transition lacks its actual consumed decision or FAIL")
+				return out, fmt.Errorf("%w: verification transition lacks its actual consumed decision or FAIL", effects.ErrEvidence)
 			}
 		}
 		if ev.From == "verifying" && ev.To == "implementing" {
 			if (verification == nil || ev.Seq <= verification.modernAfter) && !nativeConsumedEnd(evs, ev, "verify", reportAfter) {
-				return out, fmt.Errorf("implementation return lacks consumed verification")
+				return out, fmt.Errorf("%w: implementation return lacks consumed verification", effects.ErrEvidence)
 			}
 			next.continuation = phase.implementation
 		}
@@ -163,12 +163,12 @@ func nativeStepFromHistoryWithVerification(id string, evs []events.Event, b *blu
 	}
 	role, ok := nativeRootRoles[phase.state]
 	if !ok {
-		return out, fmt.Errorf("work phase has no root helper: %s", phase.state)
+		return out, &helper.InactiveStepError{WorkID: id, WorkState: phase.state, Component: component}
 	}
 	out = helper.StepBasis{EntryRef: phase.entry, Component: component, ContinuationOf: phase.continuation}
 	if phase.state == "plan_review" && component == "plan-writer" {
 		if phase.plan == "" {
-			return out, fmt.Errorf("plan revision lineage missing")
+			return out, fmt.Errorf("%w: plan revision lineage missing", effects.ErrEvidence)
 		}
 		out.EntryRef = phase.plan
 		out.ContinuationOf = ""
@@ -177,11 +177,11 @@ func nativeStepFromHistoryWithVerification(id string, evs []events.Event, b *blu
 	}
 	c, ok := b.Components[component]
 	if !ok || c.RunsAs != blueprint.RunsAsHelper || c.Placeholder {
-		return out, fmt.Errorf("work root is not an actual helper")
+		return out, fmt.Errorf("%w: work root is not an actual helper", effects.ErrEvidence)
 	}
 	if component == "plan-reviewer" {
 		if len(c.Outputs) != 1 || c.Outputs[0].Path != blueprint.OutputReply {
-			return out, fmt.Errorf("plan reviewer must be reply-only")
+			return out, fmt.Errorf("%w: plan reviewer must be reply-only", effects.ErrEvidence)
 		}
 	} else {
 		step := steps[phase.state]
@@ -204,7 +204,7 @@ func nativeStepFromHistoryWithVerification(id string, evs []events.Event, b *blu
 			}
 		}
 		if n != 1 {
-			return out, fmt.Errorf("work root output contract ambiguous")
+			return out, fmt.Errorf("%w: work root output contract ambiguous", effects.ErrEvidence)
 		}
 	}
 	if verification != nil && component == "pr-opener" && !verifiedWorktreeReady(&entity{id: id, evs: evs}) {
@@ -248,7 +248,7 @@ func (a NativeAuthority) resolveStepQualified(ctx context.Context, scope helper.
 func (a NativeAuthority) resolveStepFactsQualified(ctx context.Context, scope helper.Scope, component string, verify nativeAcceptance) (helper.StepBasis, error) {
 	var empty helper.StepBasis
 	if scope.CodexContract != 2 {
-		return empty, fmt.Errorf("work root step requires contract2")
+		return empty, fmt.Errorf("%w: work root step requires contract2", effects.ErrEvidence)
 	}
 	ix, it, err := nativeOwner(a.Brain, scope.EpicID, scope.WorkID)
 	if err != nil {
@@ -260,7 +260,7 @@ func (a NativeAuthority) resolveStepFactsQualified(ctx context.Context, scope he
 		return empty, err
 	}
 	if resolved.Authorization() != scope.Authorization() {
-		return empty, fmt.Errorf("work step authority changed")
+		return empty, fmt.Errorf("%w: work step authority changed", effects.ErrAuthority)
 	}
 	_, rec, err := nativeAuthority(ctx, a.Brain, scope.EpicID, it.id, true, nil, verify)
 	if err != nil {

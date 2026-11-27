@@ -16,6 +16,11 @@ import (
 
 // ControlFailureCode never includes caller data or free-form error text.
 func ControlFailureCode(cause error) string {
+	var busy *helper.ManagedLifecycleBusyError
+	var inactive *helper.InactiveStepError
+	if errors.As(cause, &busy) || errors.As(cause, &inactive) {
+		return "invalid_input"
+	}
 	var input *toolcontract.ToolInputError
 	if errors.As(cause, &input) {
 		return "invalid_input"

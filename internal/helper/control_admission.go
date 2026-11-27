@@ -228,7 +228,7 @@ func (s Service) CaptureControlAdmission(ctx context.Context, originalRef contro
 				check = "step"
 				w.Step, err = s.resolveStep(ctx, w.Scope, r.Job.Request.Component)
 				if err != nil {
-					return err
+					return stepErrorForJob(err, r.Job)
 				}
 			}
 		default:
@@ -895,7 +895,7 @@ func (s Service) ContinueControl(ctx context.Context, witness, enrollment contro
 		if w.Step != nil {
 			step, err := s.resolveStep(ctx, w.Scope, r.Job.Request.Component)
 			if err != nil {
-				return err
+				return stepErrorForJob(err, r.Job)
 			}
 			if !reflect.DeepEqual(step, w.Step) {
 				return ErrConflict

@@ -242,7 +242,7 @@ func captureControlEventSourceLocked(ctx context.Context, brain string, original
 		}
 	}
 	var ref controlrecord.ImmutableRef
-	_, err = (helper.Service{Brain: brain}).WithUnmanagedEvent(ctx, policy.TargetID, event.Kind, event.File, func() (events.Event, error) {
+	_, err = NativeService(brain, nil).WithUnmanagedEvent(ctx, policy.TargetID, event.Kind, event.File, func() (events.Event, error) {
 		var err error
 		ref, err = controlrecord.StoreControlEventSource(brain, source)
 		return events.Event{}, err
@@ -496,7 +496,7 @@ func applyControlEventLocked(ctx context.Context, brain string, sourceRef, enrol
 		}
 	}
 	var proof controlrecord.ImmutableRef
-	_, err = (helper.Service{Brain: brain}).WithUnmanagedEvent(ctx, current.TargetID, event.Kind, event.File, func() (events.Event, error) {
+	_, err = NativeService(brain, nil).WithUnmanagedEvent(ctx, current.TargetID, event.Kind, event.File, func() (events.Event, error) {
 		log, err := events.LockControlEventLog(ctx, source.LogPath)
 		if err != nil {
 			return events.Event{}, err

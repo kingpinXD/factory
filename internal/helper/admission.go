@@ -10,6 +10,7 @@ import (
 	"github.com/kingpinXD/factory/internal/blueprint"
 	"github.com/kingpinXD/factory/internal/events"
 	"github.com/kingpinXD/factory/internal/executor"
+	"github.com/kingpinXD/factory/internal/store"
 )
 
 func (s Service) ManagedAdmission(ctx context.Context, id string, generation int) (Job, error) {
@@ -140,7 +141,10 @@ func (s Service) WithUnmanagedEvent(ctx context.Context, id, kind, file string, 
 		}
 		for _, r := range db.Jobs {
 			if !settled(r) && matchesScope(r.Job.Scope, id) {
-				return &ManagedLifecycleBusyError{JobID: r.Job.ID, Round: r.Job.Round}
+				if r.Job.Request.ParentJobID == "" && r.Job.State == "recovery_required" && s.checkRenewalLocked(ctx, db, r) == nil {
+					continue
+				}
+				return &ManagedLifecycleBusyError{JobID: r.Job.ID, Round: r.Job.Round, WorkID: r.Job.Scope.WorkID, WorkState: s.lifecycleWorkState(r.Job.Scope.WorkID)}
 			}
 		}
 		var err error
@@ -148,6 +152,19 @@ func (s Service) WithUnmanagedEvent(ctx context.Context, id, kind, file string, 
 		return err
 	})
 	return out, err
+}
+
+// Work state is diagnostic only; failure to read it must not change admission.
+func (s Service) lifecycleWorkState(id string) string {
+	ix, err := store.ReadIndex(s.Brain)
+	if err != nil || ix[id].Dir == "" {
+		return "unknown"
+	}
+	evs, err := events.Read(store.EventsPath(ix[id].Dir))
+	if err != nil || events.State(evs).State == "" {
+		return "unknown"
+	}
+	return events.State(evs).State
 }
 
 // ArtifactResolver supplies the stored item's historical set directory when its

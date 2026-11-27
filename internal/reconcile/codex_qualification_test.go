@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kingpinXD/factory/internal/blueprint"
 	"github.com/kingpinXD/factory/internal/codex"
 	"github.com/kingpinXD/factory/internal/controlrecord"
 	"github.com/kingpinXD/factory/internal/effects"
@@ -355,6 +356,10 @@ func testCodexCoordinatorRetryClosesActiveAttempt(t *testing.T, qualify nativeAc
 	if isolatedParallelTest(t) {
 		return
 	}
+	stranded := component == "stranded-planner"
+	if stranded {
+		component = componentPlanner
+	}
 	var w *world
 	var r *run
 	var runtime *codex.Runtime
@@ -385,6 +390,13 @@ func testCodexCoordinatorRetryClosesActiveAttempt(t *testing.T, qualify nativeAc
 		}
 		put(t, store.EventsPath(owner.entry.Dir), string(raw))
 		owner.evs, owner.cur.State = history, epicChecking
+		if stranded {
+			owner.cur.Prev = []string{stateBlocked}
+			history[0].Prev = []string{stateBlocked}
+			line, _ := json.Marshal(history[0])
+			put(t, store.EventsPath(owner.entry.Dir), string(line)+"\n")
+			owner.evs = history
+		}
 		owner.enteredBy = history[0]
 		id, name = r.sessionSlot(owner, component)
 		if err := managerTickCall(t, w.brain, func() error { return r.startSession(owner, component, id, name) }); err != nil {
@@ -443,8 +455,8 @@ func testCodexCoordinatorRetryClosesActiveAttempt(t *testing.T, qualify nativeAc
 		t.Fatal("completed old event accepted changed proof outside sealed retirement", err)
 	}
 	if item != nil {
-		if err := managerTickCall(t, w.brain, func() error { return r.manageCodexCoordinator(owner, sess) }); err == nil || !strings.Contains(err.Error(), "qualification changed") {
-			t.Fatal("qualification error disappeared before visible hold", err)
+		if err := managerTickCall(t, w.brain, func() error { return r.manageCodexCoordinator(owner, sess) }); err != nil || owner.cur.State != stateNeedsYou {
+			t.Fatal("qualification change did not create a retry hold", owner.cur.State, err)
 		}
 		epic := r.ents["e1"]
 		r.tickEntity(epic)
@@ -459,6 +471,24 @@ func testCodexCoordinatorRetryClosesActiveAttempt(t *testing.T, qualify nativeAc
 	}
 	owner.evs = w.log(owner.id)
 	r.tickEntity(owner)
+	if stranded {
+		if owner.cur.State != stateNeedsYou {
+			t.Fatal("fixture qualification hold missing")
+		}
+		if _, err := r.append(owner, events.Event{Kind: events.KindRequest, Sender: senderUser, Recipient: recipientRecheck, Request: signalReplan, Text: "retained historical replan"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.move(owner, fsm.Cur{State: epicChecking, Prev: append(append([]string(nil), owner.cur.Prev...), stateNeedsYou), Since: r.now}, blueprint.TriggerFile, "replan:historical"); err != nil {
+			t.Fatal(err)
+		}
+		// Reproduce the old binary's completed entry actions, including consumed signals.
+		r.verificationQualifier = b2Qualification
+		r.settle(owner)
+		r.verificationQualifier = qualify
+		if err := managerTickCall(t, w.brain, func() error { return r.manageCodexCoordinator(owner, sess) }); err != nil {
+			t.Fatal("stranded planner recovery", err)
+		}
+	}
 	if owner.cur.State != stateNeedsYou {
 		t.Fatalf("active coordinator receipt change stayed %s", owner.cur.State)
 	}
@@ -498,6 +528,9 @@ func testCodexCoordinatorRetryClosesActiveAttempt(t *testing.T, qualify nativeAc
 	}
 	owner.evs = w.log(owner.id)
 	r.applyRequests(owner)
+	if stranded && (len(owner.cur.Prev) != 1 || owner.cur.Prev[0] != stateBlocked) {
+		t.Fatal("stranded retry lost original return state", owner.cur.Prev)
+	}
 	missing := *runtime
 	missing.Brain = filepath.Join(w.brain, "missing-attempt-metadata")
 	r.d.Runtimes["codex"] = &missing
@@ -754,6 +787,15 @@ func testCodexCoordinatorRetryClosesActiveAttempt(t *testing.T, qualify nativeAc
 	}
 	if _, _, err := nativeAuthority(r.ctx, w.brain, "e1", owner.id, true, nil, qualify); err != nil {
 		t.Fatal("renewed planner authority unusable", err)
+	}
+	if stranded {
+		instruction, ok := owner.byKey("recheck:" + seqRef(owner.enteredBy))
+		if !ok || !strings.Contains(instruction.Text, "retained historical replan") {
+			t.Fatal("renewed planner lost consumed historical replan", instruction)
+		}
+		if len(owner.cur.Prev) != 1 || owner.cur.Prev[0] != stateBlocked {
+			t.Fatal("renewed planner lost return state", owner.cur.Prev)
+		}
 	}
 	count := len(owner.evs)
 	_ = managerTickCall(t, w.brain, func() error { return r.manageCodexCoordinator(owner, sess) })

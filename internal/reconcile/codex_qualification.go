@@ -13,6 +13,7 @@ import (
 	"github.com/kingpinXD/factory/internal/controlrecord"
 	"github.com/kingpinXD/factory/internal/effects"
 	"github.com/kingpinXD/factory/internal/events"
+	"github.com/kingpinXD/factory/internal/fsm"
 	"github.com/kingpinXD/factory/internal/helper"
 )
 
@@ -25,9 +26,61 @@ func qualificationRef(old nativeActivation, next codex.Contract2AcceptanceRef) s
 }
 
 func qualificationRetry(owner *entity, ref string) (events.Event, bool) {
+	ref = qualificationHoldRef(owner, ref)
 	seq := codexDeliveryRetry(owner, ref)
 	ev, ok := eventBySeq(owner, fmt.Sprint(seq))
 	return ev, ok && ev.Request == RequestRetry
+}
+
+// A replan could previously leave this hold without a retry. Give that
+// historical occurrence a new ref so the transition key cannot suppress repair.
+func qualificationHoldRef(owner *entity, ref string) string {
+	base, held := ref, false
+	for _, ev := range owner.evs {
+		if ev.Kind != events.KindTransition {
+			continue
+		}
+		if ev.To == stateNeedsYou && (ev.TriggerRef == base || strings.HasPrefix(ev.TriggerRef, base+":recovered:")) {
+			ref, held = ev.TriggerRef, true
+		} else if held && ev.From == stateNeedsYou {
+			if ev.Trigger != blueprint.TriggerUser {
+				ref = base + ":recovered:" + seqRef(ev)
+			}
+			held = false
+		}
+	}
+	return ref
+}
+
+func qualificationHoldPrevious(owner *entity, next fsm.Cur, ref string) fsm.Cur {
+	if next.State != stateNeedsYou || !strings.HasPrefix(ref, codexQualificationRef) || !strings.Contains(ref, ":recovered:") {
+		return next
+	}
+	base, _, _ := strings.Cut(ref, ":recovered:")
+	for i := len(owner.evs) - 1; i >= 0; i-- {
+		ev := owner.evs[i]
+		if ev.Kind == events.KindTransition && ev.To == stateNeedsYou && (ev.TriggerRef == base || strings.HasPrefix(ev.TriggerRef, base+":recovered:")) {
+			next.Prev = append([]string(nil), ev.Prev...)
+			break
+		}
+	}
+	return next
+}
+
+func (r *run) codexQualificationPending(owner *entity) bool {
+	if r.providerForEpic(owner.entry.Epic) != "codex" {
+		return false
+	}
+	old, _, found, err := nativeReadActivation(owner)
+	if err != nil || !found {
+		return false
+	}
+	selected, err := NativeSelection(r.d.Brain, owner.entry.Epic)
+	if err != nil {
+		return true
+	}
+	next, err := r.verificationAcceptance()(r.ctx, r.d.Brain, selected)
+	return err != nil || next != old.Acceptance
 }
 
 func codexCoordinatorOwner(owner *entity) bool {
@@ -50,7 +103,7 @@ func (r *run) codexQualificationChanged(owner *entity) (string, bool) {
 	if err != nil || next == old.Acceptance {
 		return "", false
 	}
-	ref := qualificationRef(old, next)
+	ref := qualificationHoldRef(owner, qualificationRef(old, next))
 	_, released := qualificationRetry(owner, ref)
 	if released {
 		expected := OwnerAuthority{EpicID: owner.entry.Epic, OwnerID: owner.id, Kind: owner.entry.Kind, Revision: nativeDigest(old), Activation: nativeEventRef(owner.id, previous)}
@@ -168,7 +221,8 @@ func (r *run) refreshCodexQualification(owner, sess *entity, runtime *codex.Runt
 	}
 	if !released || owner.cur.State == stateNeedsYou {
 		if owner.cur.State != stateNeedsYou {
-			return true, fmt.Errorf("authority qualification changed")
+			_, err := r.try(owner, stateNeedsYou, blueprint.TriggerTick)
+			return true, err
 		}
 		return true, nil
 	}

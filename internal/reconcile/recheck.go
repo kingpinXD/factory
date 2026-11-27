@@ -80,6 +80,17 @@ func (r *run) recheckSignal(e *entity) (bool, string, error) {
 	if len(sigs) == 0 {
 		return false, "", nil
 	}
+	if e.cur.State == stateNeedsYou {
+		for _, prefix := range []string{codexQualificationRef, unknownCodexDeliveryRef, publicationHoldRef} {
+			if strings.HasPrefix(e.enteredBy.TriggerRef, prefix) {
+				return false, "", nil
+			}
+		}
+	}
+	if _, held := r.codexQualificationChanged(e); held {
+		return false, "", nil
+	}
+
 	if i := slices.IndexFunc(sigs, func(s events.Event) bool { return s.Request == signalBlocked }); i >= 0 {
 		return true, signalKey(sigs[i]), nil
 	}
@@ -90,6 +101,10 @@ func (r *run) recheckSignal(e *entity) (bool, string, error) {
 // that move: it takes every pending signal, recording the issues each
 // covers, and tells the planner what to re-check.
 func (r *run) startRecheck(ep *entity, t events.Event) error {
+	if r.codexQualificationPending(ep) {
+		return nil
+	}
+
 	key := "recheck:" + seqRef(t)
 	if ep.has(key) {
 		return nil
@@ -824,7 +839,7 @@ const missingRecheckScopeRef = "recheck-scope:"
 func init() { needsUserReasons = append(needsUserReasons, (*run).missingRecheckScope) }
 
 func (r *run) missingRecheckScope(ep *entity) (string, bool) {
-	if ep.epic == nil || ep.cur.State != epicChecking || len(ep.cur.Prev) == 0 || len(covered(ep)) != 0 {
+	if ep.epic == nil || ep.cur.State != epicChecking || len(ep.cur.Prev) == 0 || len(covered(ep)) != 0 || r.codexQualificationPending(ep) {
 		return "", false
 	}
 	return missingRecheckScopeRef + strconv.Itoa(recheckBegan(ep)), true

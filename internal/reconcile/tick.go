@@ -559,6 +559,7 @@ func (r *run) move(e *entity, next fsm.Cur, trigger, ref string) (bool, error) {
 			return false, err
 		}
 	}
+	next = qualificationHoldPrevious(e, next, ref)
 	next.Prev = returnFromMerging(e, from, next.Prev)
 	key := events.Key(e.id, from, next.State, ref, next.Attempt)
 	if e.has(key) {

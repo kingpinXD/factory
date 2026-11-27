@@ -140,13 +140,30 @@ Retry permits Factory to stop the old coordinator using its recorded activation
 and a freshly verified receipt for the same configuration, including after a
 factory binary upgrade changes the receipt binding. Retirement grants no new
 work to the old turn. Factory renews authority only after the exact old attempt
-has a validated closure, helpers have stopped and settled publication, and the
-saved inputs and ownership basis still match. Missing attempt evidence or
-unconfirmed closure keeps the owner waiting on the user. Renewal links the new
+has a validated closure, helper writers have stopped, publication is not in
+progress, and the saved inputs and ownership basis still match. A contract-2
+helper waiting in `recovery_required` also permits renewal when its failure
+settlement validates, every descendant is stopped with completed publication,
+and the round has no published output. Its recovery notification must be either
+untouched or fully delivered. A partial unpublished output covered by the failure
+settlement can remain reserved. Pending managed output writes, incomplete
+notifications, unknown writers and unsettled children keep renewal blocked.
+Status names the blocking helper job and round. Inspect it with
+`factory helper result <job> --round <round> --brain <brain>` and run
+`factory helper run --brain <brain>` for normal stop and publication recovery.
+Retry that owner only after its evidence confirms settlement. An unknown result
+can still require investigation. Missing attempt evidence or unconfirmed closure
+keeps the owner waiting on the user. Renewal links the new
 activation to the old one. A set's existing work activations renew under that
 same closure, preserving their ownership and generation and linking them to the
 new set activation. An interrupted dependent renewal resumes before a successor
-can launch.
+can launch. Qualification renewal does not cancel or change any helper,
+release its output reservation, or change its stored scope. The renewed
+coordinator can use `helper_continue` on that same job and expected round when its
+ownership generation and lease still match. The continuation reuses an unpublished
+output reservation. A changed lease is different ownership and cannot adopt the
+old job. `Recovery.PublicationSettled` still means final publication has finished;
+a helper waiting for continuation does not acquire that evidence through renewal.
 
 Codex quota reads use the subscription account's own API. Unknown account binding,
 permission, spend control or window values remain unknown. Included usage must be

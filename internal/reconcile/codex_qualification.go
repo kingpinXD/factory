@@ -337,7 +337,7 @@ func (r *run) renewSetQualificationWork(owner *entity, activation nativeActivati
 func (r *run) qualificationHelpersSettled(owner *entity) error {
 	service := r.d.Helpers
 	if service == nil {
-		service = &helper.Service{Brain: r.d.Brain}
+		service = &helper.Service{Brain: r.d.Brain, Authority: NativeAuthority{r.d.Brain}}
 	}
 	jobs, err := service.Jobs()
 	if err != nil {
@@ -347,12 +347,8 @@ func (r *run) qualificationHelpersSettled(owner *entity) error {
 		if job.Scope.OwnerID != owner.id && job.Request.OwnerID != owner.id && (owner.work == nil || job.Scope.WorkID != owner.id && job.Request.WorkID != owner.id) {
 			continue
 		}
-		result, err := service.Result(job.ID, job.Round)
-		if err != nil {
+		if err := service.CheckRenewal(r.ctx, job.ID); err != nil {
 			return err
-		}
-		if result.Recovery == nil || !result.Recovery.Stopped || !result.Recovery.DescendantsStopped || !result.Recovery.PublicationSettled {
-			return fmt.Errorf("qualification renewal waits for settled helper %s round %d", job.ID, job.Round)
 		}
 	}
 	return nil

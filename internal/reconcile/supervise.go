@@ -1106,7 +1106,10 @@ func (r *run) needsYouWhy(e *entity, t events.Event) string {
 	case strings.HasPrefix(ref, codexQualificationRef) && strings.HasSuffix(ref, ":authority-changed"):
 		return "Codex verification changed and the saved coordinator inputs or ownership no longer match; restore the recorded configuration before factory retry " + e.id
 	case strings.HasPrefix(ref, codexQualificationRef) && strings.HasSuffix(ref, ":helpers-unsettled"):
-		return "Codex verification changed and the old coordinator has unsettled helpers; settle their stop and publication evidence, then factory retry " + e.id
+		if err := r.qualificationHelpersSettled(e); err != nil {
+			return "Codex verification changed; " + err.Error() + "; after the result confirms stopped writers and completed publication or a validated unpublished failure, factory retry " + e.id
+		}
+		return "Codex verification changed; helper evidence has settled; factory retry " + e.id
 	case strings.HasPrefix(ref, codexQualificationRef) && strings.HasSuffix(ref, ":closure-unconfirmed"):
 		return "Codex verification changed and the old coordinator closure is unconfirmed; resolve its saved recovery hold, then factory retry " + e.id
 	case strings.HasPrefix(ref, codexQualificationRef):

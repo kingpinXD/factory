@@ -40,7 +40,8 @@ func describeHostFailure(stage string, err error, diagnostics protocolDiagnostic
 	case errors.As(err, &errno):
 		failure.Kind, failure.Code = "system_error", int(errno)
 	}
-	if stage == "tool_factory_helper" && failure.Kind == "operation_failed" {
+	var helperFailure *helperToolFailure
+	if stage == "tool_factory_helper" && (failure.Kind == "operation_failed" || failure.Kind != "cancelled" && errors.As(err, &helperFailure)) {
 		failure.SubReason = helperToolFailureReason(err)
 	}
 	return failure

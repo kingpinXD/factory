@@ -18,11 +18,11 @@ import (
 func TestF1HelperFatalFailureReasonIsBoundedAndPersisted(t *testing.T) {
 	for _, tc := range []struct{ name, output, want string }{
 		{"brain_read_io", `{"factory_helper_failure":{"sub_reason":"brain_read_io"}}`, "brain_read_io"},
-		{"unknown", `{"factory_helper_failure":{"sub_reason":"private-secret-path"}}`, "helper_control_failed"},
-		{"malformed", `private-secret-path`, "helper_control_failed"},
-		{"trailing", `{"factory_helper_failure":{"sub_reason":"brain_read_io"}} private-secret-path`, "helper_control_failed"},
-		{"extra_field", `{"factory_helper_failure":{"sub_reason":"brain_read_io","secret":"private-secret-path"}}`, "helper_control_failed"},
-		{"duplicate_field", `{"factory_helper_failure":{"sub_reason":"private-secret-path","sub_reason":"brain_read_io"}}`, "helper_control_failed"},
+		{"unknown", `{"factory_helper_failure":{"sub_reason":"private-secret-path"}}`, "control_subprocess_failed"},
+		{"malformed", `private-secret-path`, "control_subprocess_failed"},
+		{"trailing", `{"factory_helper_failure":{"sub_reason":"brain_read_io"}} private-secret-path`, "control_subprocess_failed"},
+		{"extra_field", `{"factory_helper_failure":{"sub_reason":"brain_read_io","secret":"private-secret-path"}}`, "control_subprocess_failed"},
+		{"duplicate_field", `{"factory_helper_failure":{"sub_reason":"private-secret-path","sub_reason":"brain_read_io"}}`, "control_subprocess_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b, a, p, out := helperToolFixture(t)

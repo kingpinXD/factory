@@ -11,6 +11,13 @@ import (
 
 // Only checks before effect execution can report a safely correctable refusal.
 func controlAdmissionFailure(stage string, cause error) (failure toolcontract.ToolFailure, correctable bool) {
+	if stage == "helper_continue" {
+		var input *toolcontract.ToolInputError
+		if errors.As(cause, &input) {
+			return toolcontract.ToolFailure{Code: "invalid_input", ToolError: input.Message}, true
+		}
+		return toolcontract.ToolFailure{}, false
+	}
 	switch stage {
 	case "coordinator_authority", "control_authority_recheck", "owner_authority", "helper_ingress_build", "helper_admission_capture", "event_source_capture", "output_ingress_capture", "read_source_capture", "local_input", "reply_snapshot", "work_admission_check", "owner_authority_validation":
 	default:

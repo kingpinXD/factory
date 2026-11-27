@@ -24,7 +24,7 @@ func HelperToolFailure(reason string, err error) error {
 
 func helperFailureReason(reason string) string {
 	switch reason {
-	case "brain_read_io":
+	case "brain_read_io", "authority_check_timeout", "authority_check_refused", "control_subprocess_failed", "control_reply_undecodable":
 		return reason
 	default:
 		return "helper_control_failed"

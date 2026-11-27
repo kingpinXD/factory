@@ -669,7 +669,7 @@ func (s Service) continueLocked(ctx context.Context, db *ledger, id string, req 
 		output := req.OutputPath
 		if q.Result.OutputFile == "" {
 			if output != "" && output != q.Output {
-				return &toolcontract.ToolInputError{Message: "unpublished output reservation must be retained"}
+				return &toolcontract.ToolInputError{Message: "The previous round did not publish its output. Omit output_path or reuse the previous round's reserved output_path; this continuation was not admitted."}
 			}
 			output = q.Output
 		} else {

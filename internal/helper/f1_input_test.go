@@ -91,7 +91,7 @@ func TestF1ContinuationCanCorrectUnpublishedOutputReservation(t *testing.T) {
 	}
 	_, err = s.Continue(ctx, first.JobID, next)
 	var input *toolcontract.ToolInputError
-	if !errors.As(err, &input) || input.Message != "unpublished output reservation must be retained" {
+	if !errors.As(err, &input) || input.Message != "The previous round did not publish its output. Omit output_path or reuse the previous round's reserved output_path; this continuation was not admitted." {
 		t.Errorf("changed reservation did not return a fixed input error: %T %v", err, err)
 	}
 	after, err := os.ReadFile(filepath.Join(s.root(), "ledger.json"))

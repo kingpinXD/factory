@@ -419,10 +419,20 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 		args := append([]string{"codex-control", "--brain", b.Brain}, helperBinding(a.Job)...)
 		check := exec.CommandContext(checkCtx, a.FactoryBin, append(args, "--check")...)
 		check.Env = environmentForContract(os.Environ(), b.Brain, a.Job.Scope.OwnerID, a.Job.Scope.CodexContract)
+		check.WaitDelay = time.Second
 		checkErr := check.Run()
+		checkExpired := errors.Is(checkCtx.Err(), context.DeadlineExceeded)
 		cancelCheck()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if checkExpired {
+			// --check only validates authority. Its deadline cannot admit the tool,
+			// and a retry must pass a new check before reaching the operation.
+			return HelperToolFailure("authority_check_timeout", replyHelperToolFailure(ctx, p, event, `{"tool_error":"Authority check timed out. This call took no action. Retry the same call.","sub_reason":"authority_check_timeout"}`))
+		}
 		if checkErr != nil {
-			return fmt.Errorf("Codex helper authority is unavailable: %w", checkErr)
+			return HelperToolFailure("authority_check_refused", checkErr)
 		}
 		if a.Job.Scope.CodexContract == 2 {
 			invocation, err := DecodeToolInvocation(event.Params)
@@ -535,16 +545,19 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 			if call.Tool == "factory_helper" {
 				err = decodeHelperToolFailure(out.Bytes(), err)
 			}
-			return fmt.Errorf("Codex helper scoped operation failed: %w", err)
+			if helperToolFailureReason(err) == "helper_control_failed" {
+				err = HelperToolFailure("control_subprocess_failed", err)
+			}
+			return err
 		}
 		var failure ToolFailure
 		if a.Job.Scope.CodexContract == 2 {
 			if _, err := DecodeToolReply(out.Bytes()); err != nil {
-				return err
+				return HelperToolFailure("control_reply_undecodable", err)
 			}
 		}
 		if !json.Valid(out.Bytes()) || json.Unmarshal(out.Bytes(), &failure) != nil {
-			return fmt.Errorf("invalid Codex helper control response")
+			return HelperToolFailure("control_reply_undecodable", fmt.Errorf("invalid Codex helper control response"))
 		}
 		if failure.ToolError != "" {
 			return replyHelperToolFailure(ctx, p, event, failure.ToolError)

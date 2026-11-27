@@ -76,8 +76,12 @@ func TestF9RecoveryClosesTimedOutCoordinatorAfterTwoHelperContinues(t *testing.T
 	for _, scenario := range []struct{ refused, upgrade bool }{{false, false}, {true, false}, {true, true}} {
 		refused := scenario.refused
 		t.Run(fmt.Sprintf("refused-correction=%t/upgrade=%t", refused, scenario.upgrade), func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
-			defer cancel()
+			ctx := t.Context()
+			if deadline, ok := t.Deadline(); ok {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, deadline.Add(-time.Second))
+				defer cancel()
+			}
 			w, _, _ := b2World(t)
 			initial := w.log("e1-w1")
 			initial[0].To = stateStarting

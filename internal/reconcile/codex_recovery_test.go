@@ -358,8 +358,8 @@ func TestFactorySecondSameReasonRequestCannotOwnExistingSeal(t *testing.T) {
 	}
 	runtime.ControlRecovery = originalRecovery
 	view, err := runtime.InspectCoordinatorAttempt(context.Background(), ref.SessionID)
-	if err != nil || view.Stage != "sealing" || view.SealReason != "quota_pause" {
-		t.Fatal("actual original seal absent", view, err)
+	if err != nil || view.Stage != "sealing" || view.SealReason != "quota_pause" || view.CloseCause == nil || *view.CloseCause != firstRef.Event || view.RecoveryReason != "closure_blocked" || !strings.Contains(view.RecoveryDetail, interrupted.Error()) || !view.NextCheckAt.After(time.Now()) {
+		t.Fatal("actual original seal or durable recovery hold absent", view, err)
 	}
 	ev, err := (ProgramEffects{Brain: w.brain}).boundEffectEvent(first.Cause)
 	if err != nil {
@@ -411,6 +411,7 @@ func TestFactorySecondSameReasonRequestCannotOwnExistingSeal(t *testing.T) {
 		t.Fatal(err)
 	}
 	reopened.AttemptAuthority.(*factoryAttemptAuthority).verify = b2Qualification
+	f9ExpirePreparedSealHold(t, w, reopened, ref, "closure_blocked")
 	if err := recoverRequestedCoordinators(context.Background(), w.brain, reopened); err != nil {
 		t.Fatal("exact admitted request failed after new runtime", err)
 	}

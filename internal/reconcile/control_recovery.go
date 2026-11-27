@@ -54,7 +54,7 @@ func (r *ControlOperationRecovery) RecoverSealedControls(ctx context.Context, ke
 	var holds []error
 	for _, control := range pending {
 		if err := r.recoverControl(controlrecord.WithOutcomeValidation(ctx, control.Receipt.Control), control, &seal, nil); err != nil {
-			holds = append(holds, err)
+			holds = append(holds, fmt.Errorf("control %s call %s job %s: %w", control.Input.Operation, control.Receipt.Control.CallID, control.Input.Target.JobID, err))
 		}
 	}
 	return errors.Join(holds...)
@@ -109,7 +109,7 @@ func (r *ControlOperationRecovery) recoverControl(ctx context.Context, control e
 			outcome := effects.ControlOutcome{Kind: effects.ControlBroker, Broker: &effects.BrokerAdmission{JobID: admission.Accepted.JobID, Round: admission.Accepted.Round, RequestSHA256: admission.RequestSHA256, ScopeSHA256: admission.ScopeSHA256}}
 			return r.storeAndComplete(ctx, control, originalRef, outcome, reply, proof)
 		}
-		if !errors.Is(err, helper.ErrNotFound) {
+		if !errors.Is(err, helper.ErrNotFound) && !errors.Is(err, helper.ErrControlPayloadNotAdmitted) {
 			return err
 		}
 		return r.closeUnadmitted(ctx, control, originalRef, witness, seal, work)
@@ -786,7 +786,7 @@ func (r *ControlOperationRecovery) settlePositiveControl(ctx context.Context, co
 			return false, effects.ErrEvidence
 		}
 		proof, admission, err := r.helpers.LookupControlAdmission(ctx, witnessRef)
-		if errors.Is(err, helper.ErrNotFound) {
+		if errors.Is(err, helper.ErrNotFound) || errors.Is(err, helper.ErrControlPayloadNotAdmitted) {
 			return false, nil
 		}
 		if err != nil {

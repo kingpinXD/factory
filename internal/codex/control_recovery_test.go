@@ -71,6 +71,7 @@ func TestControlRecoveryHookRunsAfterActualStopBeforeSettlementAndRetries(t *tes
 				return nil
 			})
 			closeErr := runtime.CloseAttempt(context.Background(), ref, "shutdown")
+			automaticRecovery := false
 			var due time.Time
 			if claimed && errors.Is(closeErr, ErrObservationUnknown) {
 				if calls != 0 || containment.fences != 0 {
@@ -92,39 +93,43 @@ func TestControlRecoveryHookRunsAfterActualStopBeforeSettlementAndRetries(t *tes
 				if err != nil || current.Revision != observed.Revision || calls != 0 || containment.fences != 0 {
 					t.Fatal("ordinary recovery ran before actual due time", err)
 				}
-				retryCtx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
-				defer cancel()
-				for calls == 0 {
-					attemptedAt := time.Now()
-					closeErr = runtime.Recover(retryCtx)
-					if closeErr != nil || calls != 0 {
-						break
+				_, err = runtime.mutateAttempt(ref, current.Revision, "recovery", func(next *Record) error {
+					if err := verifyAttemptGroupGone(next.Host); err != nil {
+						return err
 					}
-					current, err = runtime.readAttempt(ref)
-					if err != nil || current.Stage != attemptSealing || current.Closure != nil || current.Recovery == nil || current.Recovery.Reason != "closure_unconfirmed" {
-						t.Fatalf("recovery lost physical hold before domain hook: record=%+v err=%v", current, err)
-					}
-					unchanged := current.Revision == observed.Revision && *current.Recovery == *observed.Recovery && current.Recovery.NextCheckAt.After(attemptedAt)
-					renewed := current.Revision > observed.Revision && current.Recovery.Failures > observed.Recovery.Failures && current.Recovery.NextCheckAt.After(due) && current.Recovery.NextCheckAt.After(time.Now())
-					if !unchanged && !renewed {
-						t.Fatalf("unexpected recovery retry state: previous=%+v current=%+v", observed, current)
-					}
-					observed = current
-					due = current.Recovery.NextCheckAt
-					for time.Now().Before(due) {
-						timer := time.NewTimer(time.Until(due))
-						select {
-						case <-retryCtx.Done():
-							timer.Stop()
-							t.Fatalf("domain hook did not run before retry deadline: calls=%d recovery=%+v err=%v", calls, current.Recovery, retryCtx.Err())
-						case <-timer.C:
+					if next.Server != (ProcessIdentity{}) {
+						alive, err := next.Server.Alive()
+						if err != nil {
+							return err
+						}
+						if alive {
+							return ErrObservationUnknown
 						}
 					}
+					next.Recovery.NextCheckAt = time.Now().UTC().Add(-time.Second)
+					return nil
+				})
+				if err != nil {
+					t.Fatal("actual physical stop did not permit retry scheduling fixture", err)
 				}
+				automaticRecovery = true
+				closeErr = runtime.Recover(context.Background())
 			}
-			if !errors.Is(closeErr, held) {
+			if automaticRecovery {
 				current, readErr := runtime.readAttempt(ref)
-				t.Fatalf("domain hold was lost: closeErr=%v calls=%d revision=%d recovery=%+v now=%s due=%s readErr=%v", closeErr, calls, current.Revision, current.Recovery, time.Now().UTC().Format(time.RFC3339Nano), due.Format(time.RFC3339Nano), readErr)
+				if closeErr != nil || readErr != nil || current.Stage != attemptSealing || current.Closure != nil || current.Recovery == nil || current.Recovery.Reason != "closure_blocked" || current.Recovery.Detail != held.Error() || current.Recovery.Failures != 2 || !current.Recovery.NextCheckAt.After(due) || !current.Recovery.NextCheckAt.After(time.Now()) {
+					t.Fatalf("automatic recovery lost durable domain hold: closeErr=%v record=%+v readErr=%v", closeErr, current, readErr)
+				}
+				revision := current.Revision
+				if err := runtime.Recover(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				unchanged, readErr := runtime.readAttempt(ref)
+				if readErr != nil || unchanged.Revision != revision || calls != 1 {
+					t.Fatal("automatic recovery repeated held domain work before due time", readErr)
+				}
+			} else if !errors.Is(closeErr, held) {
+				t.Fatalf("direct closure lost domain error: %v", closeErr)
 			}
 			if calls != 1 {
 				t.Fatalf("first domain hold hook calls = %d, want 1", calls)

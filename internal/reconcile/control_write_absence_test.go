@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kingpinXD/factory/internal/codex"
 	"github.com/kingpinXD/factory/internal/controlrecord"
@@ -140,7 +141,7 @@ func qualificationIssueRemainsUnknown(t *testing.T, r *run, runtime *codex.Runti
 		t.Fatal("partial issue domain did not remain unknown", err)
 	}
 	view, err := runtime.InspectCoordinatorAttemptByName(r.ctx, name)
-	if err != nil || view.Ref != before || view.Stage != "sealing" || view.RecoveryReason != "closure_unconfirmed" {
+	if err != nil || view.Ref != before || view.Stage != "sealing" || view.RecoveryReason != "closure_blocked" || view.ClosureSHA256 != "" || !strings.Contains(view.RecoveryDetail, issue.ErrOutcomeUnknown.Error()) || !view.NextCheckAt.After(time.Now()) {
 		t.Fatal("unknown write allowed closure or successor", view, err)
 	}
 }

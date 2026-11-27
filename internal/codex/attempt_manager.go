@@ -18,6 +18,7 @@ type CoordinatorAttemptView struct {
 	RecoveryKey                                      string
 	SealReason                                       string
 	RecoveryReason                                   string
+	RecoveryDetail                                   string
 	CloseCause                                       *effects.EventRef
 	Revision                                         uint64
 	ClosureSHA256                                    string
@@ -91,6 +92,7 @@ func attemptManagerView(v Record) CoordinatorAttemptView {
 	if v.Recovery != nil {
 		out.NextCheckAt = v.Recovery.NextCheckAt
 		out.RecoveryReason = v.Recovery.Reason
+		out.RecoveryDetail = v.Recovery.Detail
 	}
 	return out
 }

@@ -61,11 +61,14 @@ func (r *Runtime) addAttemptInventory(out *session.Inventory, v Record) error {
 			reason = "host_absent"
 		}
 	}
-	if v.Recovery != nil {
-		reason = v.Recovery.Reason
-	}
 	if v.Stage == attemptSealing {
 		reason = "attempt_settlement"
+	}
+	if v.Recovery != nil {
+		reason = v.Recovery.Reason
+		if v.Recovery.Detail != "" {
+			reason += ": " + v.Recovery.Detail
+		}
 	}
 	if reason != "" {
 		out.Quarantined = append(out.Quarantined, session.Reservation{Executor: "codex", ID: v.ID, Name: v.Spec.Name, OwnerID: v.Spec.Task, EpicID: v.Spec.EpicID, Generation: v.Spec.Generation, AttemptID: v.AttemptID, Reason: reason, NextCheckAt: attemptNextCheck(v)})

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -43,6 +44,11 @@ type ControlIngressSource struct {
 type ControlIngressAuthority interface {
 	ValidateControlIngress(context.Context, ControlIngressSource) error
 }
+
+// ErrControlPayloadNotAdmitted identifies an exact payload whose request key was
+// durably committed with a different payload. It remains a conflict for callers
+// attempting admission; closed-ingress recovery can prove that original had no effect.
+var ErrControlPayloadNotAdmitted = fmt.Errorf("%w: request key committed with a different payload", ErrConflict)
 
 type ControlAdmissionReceipt struct {
 	Original      controlrecord.OriginalRequestRef `json:"original"`
@@ -384,7 +390,12 @@ func controlAdmissionFact(db *ledger, w ControlAdmissionWitness, witness control
 			return ControlAdmissionReceipt{}, ErrNotFound
 		}
 		if old.Hash != digest(w.Continue.Request) {
-			return ControlAdmissionReceipt{}, ErrConflict
+			q := r.Rounds[old.Accepted.Round]
+			previous := r.Rounds[old.Accepted.Round-1]
+			if r.Job.Scope.Authorization() != w.Scope.Authorization() || !validSHA256(old.Hash) || old.Accepted.SchemaVersion != 1 || old.Accepted.JobID != r.Job.ID || old.Accepted.Round != w.Continue.Request.ExpectedRound+1 || old.Accepted.Round > r.Job.Round || old.Accepted.State != "queued" || q == nil || previous == nil || q.JobGeneration < 1 || previous.JobGeneration < 1 || q.JobGeneration <= previous.JobGeneration || q.JobGeneration > r.Job.Generation || old.Accepted.Round == r.Job.Round && q.JobGeneration != r.Job.Generation {
+				return ControlAdmissionReceipt{}, fmt.Errorf("helper %s: continuation key has inconsistent committed admission: %w", r.Job.ID, ErrConflict)
+			}
+			return ControlAdmissionReceipt{}, fmt.Errorf("helper %s round %d: %w", r.Job.ID, old.Accepted.Round, ErrControlPayloadNotAdmitted)
 		}
 		receipt.Accepted = old.Accepted
 		receipt.RequestSHA256 = admissionDigest(w.Continue.Request)
@@ -758,7 +769,7 @@ func (s Service) CloseUnadmittedControlLocked(ctx context.Context, req Unadmitte
 		if witness != nil {
 			if _, err := controlAdmissionFact(db, *witness, req.Witness); err == nil {
 				return ErrControlAlreadyAdmitted
-			} else if !errors.Is(err, ErrNotFound) {
+			} else if !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrControlPayloadNotAdmitted) {
 				return err
 			}
 			// A missing target job is not proof that an admitted continuation or cancellation disappeared.

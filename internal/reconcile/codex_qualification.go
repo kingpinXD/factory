@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/kingpinXD/factory/internal/blueprint"
 	"github.com/kingpinXD/factory/internal/codex"
@@ -361,7 +362,7 @@ type qualificationSettlement struct {
 	Request    CoordinatorCloseRequest
 }
 
-// This capability travels only through the exact qualification shutdown. The
+// This capability travels only through the exact sealed shutdown. The
 // validator also supplies the control being checked; neither value works alone.
 func qualificationSettlementContext(ctx context.Context, ref effects.EventRef, request CoordinatorCloseRequest) context.Context {
 	return context.WithValue(ctx, qualificationSettlementKey{}, qualificationSettlement{ref, request})
@@ -369,7 +370,7 @@ func qualificationSettlementContext(ctx context.Context, ref effects.EventRef, r
 
 func qualificationSettlementAllowed(ctx context.Context, brain string, expected OwnerAuthority, verify nativeAcceptance) bool {
 	retirement, ok := ctx.Value(qualificationSettlementKey{}).(qualificationSettlement)
-	if !ok || retirement.Request.Authority.EpicID != expected.EpicID || retirement.Request.Mode != "qualification_refresh" && retirement.Request.Mode != "lease_refresh" || retirement.Request.Reason != "shutdown" {
+	if !ok || retirement.Request.Authority.EpicID != expected.EpicID || retirement.Request.Mode != "qualification_refresh" && retirement.Request.Mode != "lease_refresh" && retirement.Request.Mode != "process_replace" || retirement.Request.Reason != "shutdown" {
 		return false
 	}
 	control, ok := controlrecord.OutcomeValidation(ctx)
@@ -398,7 +399,11 @@ func qualificationSettlementAllowed(ctx context.Context, brain string, expected 
 	if err != nil || marshalErr != nil || event.Kind != events.KindRequest || event.Sender != events.SenderProgram || event.Recipient != "codex-attempt" || event.Request != "close" || event.Key != coordinatorCloseKey(retirement.Request) || event.Text != string(data) {
 		return false
 	}
-	if validateRenewalClose(ctx, brain, retirement.Request, verify) != nil {
+	if retirement.Request.Mode == "process_replace" {
+		if validateCoordinatorCloseLocked(ctx, brain, codex.New(brain, ""), verify, retirement.RequestRef.OwnerID, retirement.Request, time.Now().UTC()) != nil {
+			return false
+		}
+	} else if validateRenewalClose(ctx, brain, retirement.Request, verify) != nil {
 		return false
 	}
 	if expected == retirement.Request.Authority {

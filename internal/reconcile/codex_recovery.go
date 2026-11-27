@@ -223,9 +223,6 @@ func validateCoordinatorCloseLocked(ctx context.Context, brain string, runtime *
 		return effects.ErrAuthority
 	}
 
-	if !view.NextCheckAt.IsZero() && now.Before(view.NextCheckAt) {
-		return codex.ErrAttemptRecovery
-	}
 	sealed := view.Stage == "sealing" || view.Stage == "closed"
 	if sealed {
 		if view.SealReason != request.Reason || view.CloseCause == nil {
@@ -240,6 +237,9 @@ func validateCoordinatorCloseLocked(ctx context.Context, brain string, runtime *
 			return codex.ErrAttemptConflict
 		}
 	}
+	if !view.NextCheckAt.IsZero() && now.Before(view.NextCheckAt) {
+		return codex.ErrAttemptRecovery
+	}
 	if qualification {
 		return validateRenewalClose(ctx, brain, request, verify)
 	}
@@ -250,7 +250,11 @@ func validateCoordinatorCloseLocked(ctx context.Context, brain string, runtime *
 		}
 		return validateTerminalCloseLocked(ctx, brain, runtime, verify, sessionID, request, cause, sealed)
 	}
-	_, _, err = nativeAuthority(ctx, brain, view.EpicID, view.OwnerID, !sealed, &request.Authority, verify)
+	if sealed && supervisor {
+		_, err = qualificationRetirementAuthority(ctx, brain, request.Authority, verify)
+	} else {
+		_, _, err = nativeAuthority(ctx, brain, view.EpicID, view.OwnerID, !sealed, &request.Authority, verify)
+	}
 	if err != nil {
 		return err
 	}
@@ -421,7 +425,7 @@ func recoverRequestedCoordinators(ctx context.Context, brain string, runtime *co
 			copyAuthority.runtime = &copyRuntime
 			copyRuntime.AttemptAuthority = &requestedCoordinatorAuthority{factoryAttemptAuthority: &copyAuthority, requestRef: CoordinatorCloseRequestRef{Event: nativeEventRef(id, ev)}, request: request, sessionID: id}
 			closeCtx := ctx
-			if request.Mode == "qualification_refresh" || request.Mode == "lease_refresh" {
+			if request.Mode == "qualification_refresh" || request.Mode == "lease_refresh" || request.Mode == "process_replace" {
 				closeCtx = qualificationSettlementContext(ctx, nativeEventRef(id, ev), request)
 			}
 			if err := copyRuntime.CloseAttempt(closeCtx, request.Attempt, request.Reason); err != nil {

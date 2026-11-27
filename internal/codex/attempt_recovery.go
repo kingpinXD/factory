@@ -78,8 +78,12 @@ func (r *Runtime) sealAttemptCause(ref AttemptRef, reason string, cause *effects
 // The caller's closure guard validates the program operation, not a model request.
 func (r *Runtime) CloseAttempt(ctx context.Context, ref AttemptRef, reason string) error {
 	err := r.closeAttempt(ctx, ref, reason)
-	if hold := knownAttemptHold(err); hold != "" {
-		if saveErr := r.recordAttemptHold(ref, hold); saveErr != nil {
+	hold := knownAttemptHold(err)
+	if hold == "closure_blocked" && ctx.Err() != nil {
+		return err
+	}
+	if hold != "" {
+		if saveErr := r.recordAttemptHoldDetail(ref, hold, err.Error()); saveErr != nil {
 			return errors.Join(err, saveErr)
 		}
 		return &attemptRecoveryHeldError{cause: err}
@@ -138,10 +142,10 @@ func (r *Runtime) closeAttempt(ctx context.Context, ref AttemptRef, reason strin
 			return ErrAttemptIntegration
 		}
 		if err = stopAttemptGroup(ctx, sealed.Host); err != nil {
-			return err
+			return &attemptClosureBlockedError{cause: err}
 		}
 		if err = r.Containment.Fence(ctx, owner); err != nil {
-			return err
+			return &attemptClosureBlockedError{cause: err}
 		}
 		if err = verifyAttemptGroupGone(sealed.Host); err != nil {
 			return err
@@ -160,18 +164,18 @@ func (r *Runtime) closeAttempt(ctx context.Context, ref AttemptRef, reason strin
 		}
 		observation, err := r.ObserveSubmission(ctx, sealed, submissionQuery(sub))
 		if err != nil {
-			return err
+			return &attemptClosureBlockedError{cause: err}
 		}
 		submissions = append(submissions, observation)
 	}
 	if r.ControlRecovery != nil {
 		if err := r.ControlRecovery.RecoverSealedControls(ctx, ref.effectsKey()); err != nil {
-			return err
+			return &attemptClosureBlockedError{cause: err}
 		}
 	}
 	settlement, err := r.Effects.ReconcileAttempt(ctx, ref.effectsKey())
 	if err != nil {
-		return err
+		return &attemptClosureBlockedError{cause: err}
 	}
 	seal, err := sealReference(sealed)
 	if err != nil {

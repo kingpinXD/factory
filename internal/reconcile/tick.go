@@ -469,7 +469,12 @@ func (r *run) advance(e *entity) {
 	var next fsm.Cur
 	var fired bool
 	if r.managedClock(e) {
-		next, fired = fsm.TimeoutEligible(e.m, e.cur, r.now, r.clockHeld(e), r.eligibleElapsed(e, e.cur.Since).Eligible)
+		since, err := r.workTimeoutSince(e)
+		if err != nil {
+			r.fail("%s: %v", e.id, err)
+			return
+		}
+		next, fired = fsm.TimeoutEligible(e.m, e.cur, r.now, r.clockHeld(e), r.eligibleElapsed(e, since).Eligible)
 	} else {
 		next, fired = fsm.Timeout(e.m, e.cur, r.now, r.held(e))
 	}

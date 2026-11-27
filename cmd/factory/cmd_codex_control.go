@@ -531,7 +531,7 @@ func codexHelperInputError(err error) error {
 	}
 	var busy *helper.ManagedLifecycleBusyError
 	if errors.As(err, &busy) {
-		return inputError(fmt.Sprintf("managed helper %s round %d for work %s (state %s) is unsettled; inspect helper_result for this job and round, then wait for confirmed writer and descendant stop and publication recovery; retry the planner lifecycle request only after quiescence is validated; no file or lifecycle event was written", busy.JobID, busy.Round, busy.WorkID, busy.WorkState))
+		return inputError(fmt.Sprintf("managed helper %s round %d for work %s (state %s) is unsettled; inspect helper_result for this job and round, then wait for confirmed writer and descendant stop and publication recovery; retry this request only after quiescence is validated; no file or lifecycle event was written", busy.JobID, busy.Round, busy.WorkID, busy.WorkState))
 	}
 	var inactive *helper.InactiveStepError
 	if errors.As(err, &inactive) {

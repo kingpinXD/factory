@@ -24,7 +24,7 @@ import (
 const currentRoundMessage = "expected_round must equal the current stored round 1, not the next round; inspect helper_result and confirmed completion before correcting; this request was not admitted"
 
 func lifecycleBusyMessage(jobID string, round int) string {
-	return fmt.Sprintf("managed helper %s round %d is unsettled; no file or lifecycle event was written; inspect this helper_result and hold for settled stop/publication proof before any later request", jobID, round)
+	return fmt.Sprintf("managed helper %s round %d for work work1 (state implementing) is unsettled; inspect helper_result for this job and round, then wait for confirmed writer and descendant stop and publication recovery; retry this request only after quiescence is validated; no file or lifecycle event was written", jobID, round)
 }
 
 func TestCodexExpectedRoundMismatchCanCorrectWithoutNewRound(t *testing.T) {

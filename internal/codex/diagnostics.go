@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"syscall"
+
+	"github.com/kingpinXD/factory/internal/phasetime"
 )
 
 const diagnosticEventLimit = 64
@@ -59,6 +61,7 @@ type protocolDiagnostics struct {
 	EventsSeen           uint64                     `json:"events_seen"`
 	Events               []protocolDiagnosticEvent  `json:"events"`
 	Failure              string                     `json:"failure,omitempty"`
+	HelperTimings        []phasetime.Report         `json:"helper_timings,omitempty"`
 	LocalControlRefusals []acceptanceReadDiagnostic `json:"local_control_refusals,omitempty"`
 }
 
@@ -107,6 +110,13 @@ func (p *Protocol) diagnosticSnapshot() protocolDiagnostics {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	snapshot := p.diagnostics
+	snapshot.HelperTimings = make([]phasetime.Report, len(p.diagnostics.HelperTimings))
+	for i, report := range p.diagnostics.HelperTimings {
+		snapshot.HelperTimings[i] = phasetime.Report{}
+		for phase, duration := range report {
+			snapshot.HelperTimings[i][phase] = duration
+		}
+	}
 	snapshot.Events = append([]protocolDiagnosticEvent(nil), snapshot.Events...)
 	snapshot.LocalControlRefusals = append([]acceptanceReadDiagnostic(nil), snapshot.LocalControlRefusals...)
 	for i := range snapshot.LocalControlRefusals {
@@ -141,4 +151,14 @@ func describeHelperFailure(stage string, err error, diagnostics protocolDiagnost
 		failure.Cancellation = cause.Error()
 	}
 	return failure
+}
+
+func (p *Protocol) recordHelperTimings(report phasetime.Report) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if len(p.diagnostics.HelperTimings) == diagnosticEventLimit {
+		copy(p.diagnostics.HelperTimings, p.diagnostics.HelperTimings[1:])
+		p.diagnostics.HelperTimings = p.diagnostics.HelperTimings[:diagnosticEventLimit-1]
+	}
+	p.diagnostics.HelperTimings = append(p.diagnostics.HelperTimings, report)
 }

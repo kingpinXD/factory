@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/kingpinXD/factory/internal/blueprint"
 	"github.com/kingpinXD/factory/internal/executor"
+	"github.com/kingpinXD/factory/internal/filehash"
 	"github.com/kingpinXD/factory/internal/helper"
 )
 
@@ -20,8 +22,8 @@ func verifyBinary(binary executor.Binary) error {
 	if !filepath.IsAbs(binary.Path) || len(binary.SHA256) != 64 {
 		return fmt.Errorf("Codex executable is not pinned")
 	}
-	data, err := os.ReadFile(binary.Path)
-	if err != nil || hash(data) != binary.SHA256 {
+	digest, err := filehash.Sum(binary.Path, filehash.Options{})
+	if err != nil || hex.EncodeToString(digest[:]) != binary.SHA256 {
 		return fmt.Errorf("Codex executable differs from selection")
 	}
 	return nil

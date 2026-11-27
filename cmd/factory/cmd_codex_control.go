@@ -21,6 +21,7 @@ import (
 	"github.com/kingpinXD/factory/internal/effects"
 	"github.com/kingpinXD/factory/internal/events"
 	"github.com/kingpinXD/factory/internal/helper"
+	"github.com/kingpinXD/factory/internal/phasetime"
 	"github.com/kingpinXD/factory/internal/reconcile"
 	"github.com/kingpinXD/factory/internal/session"
 	"github.com/kingpinXD/factory/internal/store"
@@ -33,6 +34,7 @@ func runCodexControl(args []string, stdout, stderr io.Writer) int {
 	brain := fs.String("brain", "", "owned brain")
 	id := fs.String("session", "", "owned session")
 	attempt := fs.String("attempt", "", "owned coordinator attempt")
+	timings := fs.Bool("timings", false, "emit bounded phase durations on stderr")
 	check := fs.Bool("check", false, "check current authority only")
 	compactCheck := fs.Bool("compact-check", false, "check the manager compaction boundary only")
 	guard := fs.Bool("guard", false, "hold current authority until request release")
@@ -41,6 +43,12 @@ func runCodexControl(args []string, stdout, stderr io.Writer) int {
 	round := fs.Int("round", 0, "owned helper round")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 {
 		return 2
+	}
+	baseCtx := context.Background()
+	if *timings {
+		var recorder *phasetime.Recorder
+		baseCtx, recorder = phasetime.New(baseCtx)
+		defer recorder.Write(stderr)
 	}
 	modes := 0
 	for _, enabled := range []bool{*check, *guard, *compactCheck} {
@@ -55,6 +63,8 @@ func runCodexControl(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *check || *guard || *compactCheck {
+		done := phasetime.Start(baseCtx, phasetime.Authority)
+		defer done()
 		action := func() error {
 			if *guard {
 				if _, err := fmt.Fprintln(stdout, "ADMITTED"); err != nil {
@@ -67,7 +77,7 @@ func runCodexControl(args []string, stdout, stderr io.Writer) int {
 		}
 		var err error
 		if *job != "" {
-			_, err = helperService(*brain).WithManagedAdmission(context.Background(), *job, *generation, func(j helper.Job) error {
+			_, err = helperService(*brain).WithManagedAdmission(baseCtx, *job, *generation, func(j helper.Job) error {
 				if j.Round != *round {
 					return fmt.Errorf("helper round changed")
 				}
@@ -78,7 +88,7 @@ func runCodexControl(args []string, stdout, stderr io.Writer) int {
 			})
 		} else {
 			if *guard {
-				lockCtx, cancel := context.WithTimeout(context.Background(), 65*time.Second)
+				lockCtx, cancel := context.WithTimeout(baseCtx, 65*time.Second)
 				defer cancel()
 				unlock, e := controlLock(lockCtx, *brain)
 				if e != nil {
@@ -114,8 +124,10 @@ func runCodexControl(args []string, stdout, stderr io.Writer) int {
 	if err != nil || len(data) > controlLimit {
 		return jsonReply(stdout, stderr, nil, fmt.Errorf("invalid control size"))
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(baseCtx, 30*time.Second)
 	defer cancel()
+	operationDone := phasetime.Start(ctx, phasetime.ControlOperation)
+	defer operationDone()
 	var out any
 	if *attempt != "" {
 		out, err = coordinatorControlV2(ctx, *brain, codex.AttemptRef{SessionID: *id, AttemptID: *attempt}, data)
@@ -466,6 +478,8 @@ func writeCoordinatorFile(full string, data []byte) error {
 }
 
 func controlLock(ctx context.Context, brain string) (func() error, error) {
+	done := phasetime.Start(ctx, phasetime.ControlLock)
+	defer done()
 	for {
 		unlock, err := store.Lock(brain, "tick")
 		if err == nil {

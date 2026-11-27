@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/kingpinXD/factory/internal/executor"
+	"github.com/kingpinXD/factory/internal/phasetime"
 	"github.com/kingpinXD/factory/internal/store"
 	"github.com/kingpinXD/factory/internal/toolcontract"
 	"github.com/kingpinXD/factory/internal/workspace"
@@ -64,6 +65,8 @@ func contract2AcceptanceRoot(brain string, s executor.Selection) string {
 // Contract2AcceptanceAuthority performs local validation only. Ordinary launches
 // cannot supply the programme read/import and bootstrap proof still required.
 func Contract2AcceptanceAuthority(ctx context.Context, brain string, s executor.Selection) (Contract2AcceptanceRef, error) {
+	done := phasetime.Start(ctx, phasetime.Acceptance)
+	defer done()
 	var ref Contract2AcceptanceRef
 	if err := ctx.Err(); err != nil {
 		return ref, err

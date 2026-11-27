@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/kingpinXD/factory/internal/executor"
+	"github.com/kingpinXD/factory/internal/phasetime"
 	"github.com/kingpinXD/factory/internal/store"
 	"github.com/kingpinXD/factory/internal/toolcontract"
 )
@@ -167,6 +168,8 @@ func (s Service) transaction(ctx context.Context, mutate bool, fn func(*ledger) 
 	if !filepath.IsAbs(s.Brain) {
 		return fmt.Errorf("helper brain must be absolute")
 	}
+	lockDone := phasetime.Start(ctx, phasetime.HelperLock)
+	defer lockDone()
 	var release func() error
 	for {
 		var err error
@@ -184,6 +187,7 @@ func (s Service) transaction(ctx context.Context, mutate bool, fn func(*ledger) 
 		case <-time.After(5 * time.Millisecond):
 		}
 	}
+	lockDone()
 	defer release()
 	db := ledger{Blocks: map[string]string{}, SchemaVersion: 1, Jobs: map[string]*jobRecord{}, Keys: map[string]string{}, Reservations: map[string]string{}, Scopes: map[string]*scopeBarrier{}}
 	data, err := os.ReadFile(filepath.Join(s.root(), "ledger.json"))

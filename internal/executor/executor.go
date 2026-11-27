@@ -4,7 +4,6 @@ package executor
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +19,7 @@ import (
 	"time"
 
 	"github.com/kingpinXD/factory/internal/blueprint"
+	"github.com/kingpinXD/factory/internal/filehash"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -212,23 +212,14 @@ func checkComponents(p Profile, b *blueprint.Blueprint) error {
 }
 
 func fingerprint(path string) (Binary, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return Binary{}, err
-	}
-	if !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+	digest, err := filehash.Sum(path, filehash.Options{Executable: true})
+	if errors.Is(err, filehash.ErrInvalidFile) {
 		return Binary{}, fmt.Errorf("native binary is not executable: %s", path)
 	}
-	f, err := os.Open(path)
 	if err != nil {
 		return Binary{}, err
 	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return Binary{}, err
-	}
-	return Binary{Path: path, SHA256: hex.EncodeToString(h.Sum(nil))}, nil
+	return Binary{Path: path, SHA256: hex.EncodeToString(digest[:])}, nil
 }
 
 // CheckBinaries is also used immediately before a pinned binary is executed.

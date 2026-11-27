@@ -34,7 +34,7 @@ func decodeToolPayload(data json.RawMessage, target any) error {
 }
 
 func replyHelperToolFailure(ctx context.Context, p *Protocol, event Message, message string) error {
-	return p.Reply(ctx, event, map[string]any{"contentItems": []any{map[string]any{"type": "inputText", "text": message}}, "success": false}, nil)
+	return replyHelperTimed(ctx, p, event, map[string]any{"contentItems": []any{map[string]any{"type": "inputText", "text": message}}, "success": false}, nil)
 }
 
 func helperToolInstructions(output string) string {

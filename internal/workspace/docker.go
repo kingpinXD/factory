@@ -60,6 +60,9 @@ type containerView struct {
 		Mounts       []json.RawMessage
 		SecurityOpt  []string
 	}
+	NetworkSettings struct {
+		Ports map[string]json.RawMessage
+	}
 	Mounts []mount
 }
 type containerIntent struct {

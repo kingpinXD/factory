@@ -22,6 +22,7 @@ import (
 	"github.com/kingpinXD/factory/internal/gh"
 	"github.com/kingpinXD/factory/internal/git"
 	"github.com/kingpinXD/factory/internal/helper"
+	"github.com/kingpinXD/factory/internal/phasetime"
 	"github.com/kingpinXD/factory/internal/proc"
 	"github.com/kingpinXD/factory/internal/session"
 	"github.com/kingpinXD/factory/internal/store"
@@ -573,6 +574,8 @@ func RunProgramRead(ctx context.Context, brain, factoryBin string, ref codex.Pro
 	return runProgramRead(ctx, brain, factoryBin, ref, codex.Contract2AcceptanceAuthority)
 }
 func runProgramRead(ctx context.Context, brain, factoryBin string, ref codex.ProgramReadRef, verify nativeAcceptance) (codex.ProgramReadResultRef, error) {
+	admissionDone := phasetime.Start(ctx, phasetime.ReadAdmission)
+	defer admissionDone()
 	request, subject, err := readProgramSubject(ctx, brain, ref)
 	if err != nil {
 		return codex.ProgramReadResultRef{}, err
@@ -649,6 +652,7 @@ func runProgramRead(ctx context.Context, brain, factoryBin string, ref codex.Pro
 	if err := validateReadEnrollmentUsing(ctx, brain, request, r, verify); err != nil {
 		return codex.ProgramReadResultRef{}, err
 	}
+	admissionDone()
 	if r.Stage == "closed" {
 		return finishProgramRead(ctx, brain, request, ref, r, verify)
 	}
@@ -656,7 +660,9 @@ func runProgramRead(ctx context.Context, brain, factoryBin string, ref codex.Pro
 		return codex.ProgramReadResultRef{}, &ProgramReadHeld{Status: programReadStatus(r), Cause: effects.ErrBusy}
 	}
 	if r.Stage != "sealed" && time.Now().Before(r.Deadline) {
+		processDone := phasetime.Start(ctx, phasetime.ReadProcess)
 		current, waitErr := waitProgramProcess(ctx, brain, factoryBin, r, nonce)
+		processDone()
 		if waitErr != nil {
 			if ctx.Err() != nil && time.Now().Before(r.Deadline) {
 				return codex.ProgramReadResultRef{}, &ProgramReadHeld{Status: programReadStatus(current), Cause: waitErr}
@@ -673,7 +679,9 @@ func runProgramRead(ctx context.Context, brain, factoryBin string, ref codex.Pro
 		}
 		r = current
 	}
+	settlementDone := phasetime.Start(ctx, phasetime.ReadSettlement)
 	closed, err := settleProgramRead(ctx, brain, request, r, verify)
+	settlementDone()
 	if err != nil {
 		return codex.ProgramReadResultRef{}, &ProgramReadHeld{Status: programReadStatus(closed), Cause: err}
 	}
@@ -681,6 +689,8 @@ func runProgramRead(ctx context.Context, brain, factoryBin string, ref codex.Pro
 }
 
 func finishProgramRead(ctx context.Context, brain string, request codex.ProgramReadRequest, ref codex.ProgramReadRef, closed codex.ProgramProcessRecord, verify nativeAcceptance) (codex.ProgramReadResultRef, error) {
+	done := phasetime.Start(ctx, phasetime.ReadFinalize)
+	defer done()
 	status := programReadStatus(closed)
 	if _, err := codex.ReadClosedProgramProcess(ctx, brain, status.Process); err != nil {
 		return codex.ProgramReadResultRef{}, err

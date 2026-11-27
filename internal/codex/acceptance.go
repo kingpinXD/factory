@@ -2,6 +2,7 @@ package codex
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/kingpinXD/factory/internal/executor"
+	"github.com/kingpinXD/factory/internal/filehash"
 	"github.com/kingpinXD/factory/internal/store"
 )
 
@@ -42,11 +44,11 @@ func NewAcceptanceVerifier(brain string) CapabilityVerifier {
 }
 
 func factoryExecutableHash(binary string) (string, error) {
-	data, err := os.ReadFile(binary)
+	digest, err := filehash.Sum(binary, filehash.Options{})
 	if err != nil {
 		return "", err
 	}
-	return hash(data), nil
+	return hex.EncodeToString(digest[:]), nil
 }
 
 func acceptanceBinding(s executor.Selection) string {

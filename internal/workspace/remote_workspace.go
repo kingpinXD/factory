@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/kingpinXD/factory/internal/executor"
+	"github.com/kingpinXD/factory/internal/phasetime"
 )
 
 // RemoteOwner binds a contained execution server to one immutable factory owner.
@@ -42,7 +43,7 @@ type RemoteWorkspace struct {
 	engine   engine
 	docker   func(context.Context) (executor.Binary, string, error)
 	create   func(context.Context, containerIntent, []string) error
-	endpoint func(context.Context, containerIntent, string) (string, error)
+	endpoint func(containerView) (string, error)
 	launch   func(context.Context, *remoteAttempt) error
 	ready    func(context.Context, string, string) error
 }
@@ -63,7 +64,7 @@ type remoteAttempt struct {
 }
 
 func NewRemoteWorkspace() *RemoteWorkspace {
-	w := &RemoteWorkspace{engine: dockerEngine{}, docker: resolveDocker, create: createRemoteContainer, endpoint: remoteContainerEndpoint, ready: remoteReady}
+	w := &RemoteWorkspace{engine: dockerEngine{}, docker: resolveDocker, create: createRemoteContainer, endpoint: remoteEndpointFromView, ready: remoteReady}
 	w.launch = launchRemoteServer
 	return w
 }
@@ -107,6 +108,8 @@ func withRemote(ctx context.Context, o RemoteOwner, fn func(*remoteAttempt) erro
 		return err
 	}
 	defer lock.Close()
+	stopWait := phasetime.Start(ctx, phasetime.ContainmentLock)
+	defer stopWait()
 	for {
 		err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -119,6 +122,7 @@ func withRemote(ctx context.Context, o RemoteOwner, fn func(*remoteAttempt) erro
 			return err
 		}
 	}
+	stopWait()
 	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
 	var a remoteAttempt
 	err = readPrivate(filepath.Join(o.RunDir, "containment.json"), &a)
@@ -267,7 +271,7 @@ func (w *RemoteWorkspace) Prepare(ctx context.Context, o RemoteOwner) (RemoteEnv
 		if err != nil || view == nil || view.ID != a.ContainerID || !view.State.Running {
 			return errUnknown
 		}
-		a.URL, err = w.endpoint(ctx, i, view.ID)
+		a.URL, err = w.endpoint(*view)
 		if err != nil {
 			return err
 		}
@@ -299,14 +303,21 @@ func (w *RemoteWorkspace) check(ctx context.Context, a *remoteAttempt) error {
 	if a.Phase != "running" || a.Fenced {
 		return safeError("remote workspace is not running")
 	}
-	if err := verifyBinary(a.Owner.ExecBinary); err != nil {
+	stopBinary := phasetime.Start(ctx, phasetime.Binary)
+	err := verifyBinary(a.Owner.ExecBinary)
+	stopBinary()
+	if err != nil {
 		return err
 	}
+	stopContainer := phasetime.Start(ctx, phasetime.Container)
 	v, err := findContainer(ctx, w.engine, a.Container)
+	stopContainer()
 	if err != nil || v == nil || !v.State.Running || v.ID != a.ContainerID {
 		return errUnknown
 	}
-	endpoint, err := w.endpoint(ctx, a.Container, v.ID)
+	stopEndpoint := phasetime.Start(ctx, phasetime.Endpoint)
+	endpoint, err := w.endpoint(*v)
+	stopEndpoint()
 	if err != nil || endpoint != a.URL {
 		return safeError("remote execution endpoint changed")
 	}
@@ -448,27 +459,14 @@ func createRemoteContainer(ctx context.Context, i containerIntent, env []string)
 	return err
 }
 
-func remoteContainerEndpoint(ctx context.Context, i containerIntent, id string) (string, error) {
-	data, err := dockerCommand(ctx, i, nil, "container", "inspect", id)
-	if err != nil {
-		return "", err
-	}
-	var views []struct {
-		HostConfig struct {
-			PortBindings map[string][]struct{ HostIP, HostPort string }
-		}
-		NetworkSettings struct {
-			Ports map[string][]struct{ HostIP, HostPort string }
-		}
-	}
-	if json.Unmarshal(data, &views) != nil || len(views) != 1 {
-		return "", errUnknown
-	}
-	bindings, ports := views[0].HostConfig.PortBindings, views[0].NetworkSettings.Ports
-	if len(bindings) != 1 || len(bindings["32100/tcp"]) != 1 || bindings["32100/tcp"][0].HostIP != "127.0.0.1" || len(ports) != 1 || len(ports["32100/tcp"]) != 1 || ports["32100/tcp"][0].HostIP != "127.0.0.1" {
+// The view comes from the same fresh inspect used to attest the container.
+func remoteEndpointFromView(view containerView) (string, error) {
+	bindings, ports := view.HostConfig.PortBindings, view.NetworkSettings.Ports
+	var bound, published []struct{ HostIP, HostPort string }
+	if len(bindings) != 1 || len(ports) != 1 || json.Unmarshal(bindings["32100/tcp"], &bound) != nil || json.Unmarshal(ports["32100/tcp"], &published) != nil || len(bound) != 1 || len(published) != 1 || bound[0].HostIP != "127.0.0.1" || published[0].HostIP != "127.0.0.1" {
 		return "", safeError("remote execution port is not exclusive loopback")
 	}
-	port := ports["32100/tcp"][0].HostPort
+	port := published[0].HostPort
 	parsed, err := strconv.Atoi(port)
 	if err != nil || parsed < 1 || parsed > 65535 {
 		return "", errUnknown

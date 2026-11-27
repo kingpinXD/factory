@@ -50,7 +50,7 @@ func remoteFixture(t *testing.T, controlOnly bool) (*RemoteWorkspace, RemoteOwne
 		}
 		return err
 	}
-	w.endpoint = func(context.Context, containerIntent, string) (string, error) { return "ws://127.0.0.1:32101", nil }
+	w.endpoint = func(containerView) (string, error) { return "ws://127.0.0.1:32101", nil }
 	w.launch = func(context.Context, *remoteAttempt) error { launches++; return nil }
 	w.ready = func(context.Context, string, string) error { return nil }
 	return w, o, engine, &launches

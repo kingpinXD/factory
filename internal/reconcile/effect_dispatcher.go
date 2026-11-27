@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/kingpinXD/factory/internal/codex"
 	"github.com/kingpinXD/factory/internal/effects"
+	"github.com/kingpinXD/factory/internal/filehash"
 	"github.com/kingpinXD/factory/internal/toolcontract"
 	"github.com/kingpinXD/factory/internal/workspace"
 )
@@ -227,22 +227,14 @@ func effectProcessTemporary(name string) (bool, error) {
 }
 
 func effectExecutableHash(path string) (effects.Digest, error) {
-	f, err := os.Open(path)
+	digest, err := filehash.Sum(path, filehash.Options{MaxSize: 256 << 20})
+	if errors.Is(err, filehash.ErrInvalidFile) {
+		return effects.Digest{}, effects.ErrEvidence
+	}
 	if err != nil {
 		return effects.Digest{}, err
 	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 256<<20 {
-		return effects.Digest{}, effects.ErrEvidence
-	}
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return effects.Digest{}, err
-	}
-	var digest effects.Digest
-	copy(digest[:], h.Sum(nil))
-	return digest, nil
+	return effects.Digest(digest), nil
 }
 func effectSubjectLock(ctx context.Context, brain, subjectID string) (func() error, error) {
 	if _, err := codex.ProgramProcessPath(brain, subjectID, subjectID+"."+strings.Repeat("0", 32)); err != nil {

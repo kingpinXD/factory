@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +17,7 @@ import (
 	"github.com/kingpinXD/factory/internal/agents"
 	"github.com/kingpinXD/factory/internal/executor"
 	"github.com/kingpinXD/factory/internal/helper"
+	"github.com/kingpinXD/factory/internal/phasetime"
 	"github.com/kingpinXD/factory/internal/store"
 	"github.com/kingpinXD/factory/internal/toolcontract"
 )
@@ -400,8 +400,20 @@ func helperBinding(job helper.Job) []string {
 
 func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt, environment RemoteEnvironment, event Message) error {
 	if len(event.ID) > 0 {
+		var timings *phasetime.Recorder
+		ctx, timings = phasetime.New(ctx)
+		totalDone := phasetime.Start(ctx, phasetime.Total)
+		defer func() {
+			totalDone()
+			p.recordHelperTimings(timings.Snapshot())
+			// Diagnostics cannot admit work or change the operation's result.
+			if a.Job.ID != "" && filepath.Base(a.Job.ID) == a.Job.ID && a.Job.ID != "." && a.Job.ID != ".." && a.Job.Round > 0 && filepath.IsAbs(b.Brain) {
+				_ = writeJSON(filepath.Join(b.directory(a.Job), "tool-timings.json"), p.diagnosticSnapshot().HelperTimings)
+			}
+		}()
+
 		if event.Method != "item/tool/call" {
-			return p.Reply(ctx, event, nil, fmt.Errorf("native approval is disabled"))
+			return replyHelperTimed(ctx, p, event, nil, fmt.Errorf("native approval is disabled"))
 		}
 		var call struct {
 			ThreadID  string          `json:"threadId"`
@@ -412,15 +424,23 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 		if json.Unmarshal(event.Params, &call) != nil || call.ThreadID != a.ThreadID || call.TurnID != a.TurnID {
 			return ErrObservationUnknown
 		}
-		if err := b.Containment.Check(ctx, b.owner(*a)); err != nil {
+		containmentDone := phasetime.Start(ctx, phasetime.Containment)
+		containmentErr := b.Containment.Check(ctx, b.owner(*a))
+		containmentDone()
+		if err := containmentErr; err != nil {
 			return err
 		}
 		checkCtx, cancelCheck := context.WithTimeout(ctx, 5*time.Second)
 		args := append([]string{"codex-control", "--brain", b.Brain}, helperBinding(a.Job)...)
-		check := exec.CommandContext(checkCtx, a.FactoryBin, append(args, "--check")...)
+		check := exec.CommandContext(checkCtx, a.FactoryBin, append(args, "--check", "--timings")...)
 		check.Env = environmentForContract(os.Environ(), b.Brain, a.Job.Scope.OwnerID, a.Job.Scope.CodexContract)
 		check.WaitDelay = time.Second
+		checkStderr := &timingStderr{}
+		check.Stderr = checkStderr
+		authorityDone := phasetime.Start(ctx, phasetime.AuthorityProcess)
 		checkErr := check.Run()
+		authorityDone()
+		timings.Read(checkStderr.Bytes())
 		checkExpired := errors.Is(checkCtx.Err(), context.DeadlineExceeded)
 		cancelCheck()
 		if ctx.Err() != nil {
@@ -490,7 +510,9 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 		if call.Tool == "managed_files" && (file.Path == "" || arguments.Op != "read" && file.Text == nil) {
 			return replyHelperToolFailure(ctx, p, event, "managed_files requires path and, for write/append, text (which may be empty)")
 		}
+		ownerDone := phasetime.Start(ctx, phasetime.Owner)
 		toolOwner, err := b.helperToolOwner(ctx, *a, environment)
+		ownerDone()
 		if err != nil {
 			return err
 		}
@@ -501,17 +523,21 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 		}
 		reserved := call.Tool == "managed_files" && a.Output != "" && (file.Path == a.Output || file.Path == filepath.Base(a.Output))
 		if call.Tool == "managed_terminal" || (call.Tool == "managed_files" && !reserved && !artifactRead) {
+			connectDone := phasetime.Start(ctx, phasetime.RemoteConnect)
 			remote, err := OpenRemoteClient(ctx, environment)
+			connectDone()
 			if err != nil {
 				return err
 			}
 			defer remote.Close()
 			var output any
+			operationDone := phasetime.Start(ctx, phasetime.RemoteOperation)
 			if call.Tool == "managed_terminal" {
 				output, err = managedTerminal(ctx, remote, toolOwner, arguments.Payload)
 			} else {
 				output, err = managedFile(ctx, remote, toolOwner.Worktree, arguments.Op, arguments.Payload)
 			}
+			operationDone()
 			if err != nil {
 				if errors.Is(err, ErrWriterUnknown) || ctx.Err() != nil {
 					return err
@@ -526,22 +552,27 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 			if err != nil {
 				return err
 			}
-			return p.Reply(ctx, event, map[string]any{"contentItems": []any{map[string]any{"type": "inputText", "text": string(data)}}, "success": true}, nil)
+			return replyHelperTimed(ctx, p, event, map[string]any{"contentItems": []any{map[string]any{"type": "inputText", "text": string(data)}}, "success": true}, nil)
 		}
 		if call.Tool != "factory_helper" && !reserved && !artifactRead {
-			return p.Reply(ctx, event, nil, fmt.Errorf("unsupported scoped helper tool"))
+			return replyHelperTimed(ctx, p, event, nil, fmt.Errorf("unsupported scoped helper tool"))
 		}
 		args = append([]string{"codex-control", "--brain", b.Brain}, helperBinding(a.Job)...)
 		toolCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(toolCtx, a.FactoryBin, args...)
+		cmd := exec.CommandContext(toolCtx, a.FactoryBin, append(args, "--timings")...)
 		cmd.Env = environmentForContract(os.Environ(), b.Brain, a.Job.Scope.OwnerID, a.Job.Scope.CodexContract)
 		cmd.Stdin = bytes.NewReader(event.Params)
-		cmd.Stderr = io.Discard
+		controlStderr := &timingStderr{}
+		cmd.Stderr = controlStderr
 		out := &boundedOutput{limit: 1 << 20}
 		cmd.Stdout = out
 		cmd.WaitDelay = time.Second
-		if err := cmd.Run(); err != nil {
+		controlDone := phasetime.Start(ctx, phasetime.ControlProcess)
+		controlErr := cmd.Run()
+		controlDone()
+		timings.Read(controlStderr.Bytes())
+		if err := controlErr; err != nil {
 			if call.Tool == "factory_helper" {
 				err = decodeHelperToolFailure(out.Bytes(), err)
 			}
@@ -562,7 +593,7 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 		if failure.ToolError != "" {
 			return replyHelperToolFailure(ctx, p, event, failure.ToolError)
 		}
-		return p.Reply(ctx, event, map[string]any{"contentItems": []any{map[string]any{"type": "inputText", "text": out.String()}}, "success": true}, nil)
+		return replyHelperTimed(ctx, p, event, map[string]any{"contentItems": []any{map[string]any{"type": "inputText", "text": out.String()}}, "success": true}, nil)
 	}
 	switch event.Method {
 	case "model/rerouted", "item/completed", "turn/completed":

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/kingpinXD/factory/internal/executor"
+	"github.com/kingpinXD/factory/internal/filehash"
 )
 
 const maxFrame = 1024 * 1024
@@ -144,23 +145,14 @@ func fingerprint(path string) (string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return "", errUnknown
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil {
-		return "", err
-	}
-	if !st.Mode().IsRegular() || st.Mode()&0111 == 0 {
+	digest, err := filehash.Sum(path, filehash.Options{Executable: true})
+	if errors.Is(err, filehash.ErrInvalidFile) {
 		return "", errUnknown
 	}
-	h := sha256.New()
-	if _, err = io.Copy(h, f); err != nil {
+	if err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return hex.EncodeToString(digest[:]), nil
 }
 func verifyBinary(b executor.Binary) error {
 	hash, err := fingerprint(b.Path)

@@ -83,7 +83,7 @@ func Run(ctx context.Context, d RunnerDeps) (err error) {
 		}
 	}()
 	started, err := os.Stat(d.FactoryBin)
-	if err != nil {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	b, err := blueprint.Load(blueprint.Path(d.Service.Brain))

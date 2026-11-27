@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
-	"time"
 
 	"github.com/kingpinXD/factory/internal/codex"
 	"github.com/kingpinXD/factory/internal/helper"
@@ -138,10 +137,30 @@ func TestF2NativeHelperRecordedFailureRecovery(t *testing.T) {
 			}}}}
 			tick := func() {
 				t.Helper()
-				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				if err := helper.Run(ctx, deps); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+				runDeps := deps
+				stopOnNotification := !readable || !cancelled
+				notified := false
+				if stopOnNotification {
+					want := "unknown"
+					if readable {
+						want = "recovery_required"
+					}
+					runDeps.Notify = func(_ context.Context, notifiedJob helper.Job, result helper.RoundResult) error {
+						if notifiedJob.ID != job.ID || result.State != want {
+							t.Fatalf("unexpected recovery notification: %+v %+v", notifiedJob, result)
+						}
+						notified = true
+						cancel()
+						return nil
+					}
+				}
+				if err := helper.Run(ctx, runDeps); err != nil && !(notified && errors.Is(err, context.Canceled)) {
 					t.Fatal(err)
+				}
+				if stopOnNotification && !notified {
+					t.Fatal("runner stopped before recovery notification")
 				}
 			}
 			tick()

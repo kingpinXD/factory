@@ -9,6 +9,9 @@ import (
 )
 
 func runnerBinaryChanged(binary string, started os.FileInfo) bool {
+	if started == nil {
+		return false
+	}
 	current, err := os.Stat(binary)
 	return err != nil || !os.SameFile(started, current) || started.Size() != current.Size() || !started.ModTime().Equal(current.ModTime())
 }

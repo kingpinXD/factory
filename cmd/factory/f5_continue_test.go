@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/kingpinXD/factory/internal/codex"
 	"github.com/kingpinXD/factory/internal/controlrecord"
@@ -62,9 +61,7 @@ func TestF5ContinueReservationRefusalReachesCoordinator(t *testing.T) {
 	deps := helper.RunnerDeps{Service: service, FactoryBin: os.Args[0], Notify: func(context.Context, helper.Job, helper.RoundResult) error { return nil }, Quotas: map[string]helper.UsageReader{"codex": &recoveryCodexUsage{}}, Backends: map[string]helper.Backend{"codex": controlBackend{run: func(ctx context.Context, spec helper.RunSpec, sink helper.Sink) (helper.RunResult, error) {
 		return controlTurn(ctx, spec, sink, true)
 	}}}}
-	runCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	if err = helper.Run(runCtx, deps); err != nil && !errors.Is(err, context.DeadlineExceeded) {
+	if err = helper.Run(t.Context(), deps); err != nil {
 		t.Fatal(err)
 	}
 	result, err := service.Result(accepted.JobID, 1)

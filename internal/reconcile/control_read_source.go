@@ -171,7 +171,7 @@ func buildControlReadLocked(ctx context.Context, brain string, req ControlReadRe
 	if snapshot.Spec != nil {
 		spec = *snapshot.Spec
 	}
-	out.Input, err = controlReadRepository(brain, spec, out.Work, read)
+	out.Input, err = controlReadRepositoryInput(brain, spec, out.Work, read)
 	if err != nil {
 		return ProgramReadAdmission{}, err
 	}
@@ -224,9 +224,27 @@ func controlDirectRead(op string, input toolcontract.Input) (toolcontract.GitHub
 	return toolcontract.GitHubReadInput{}, effects.ErrAuthority
 }
 
+func controlReadRepositoryInput(brain string, spec session.Spec, scope *helper.Scope, input toolcontract.GitHubReadInput) (toolcontract.GitHubReadInput, error) {
+	return controlReadRepositoryUsing(brain, spec, scope, input, true)
+}
+
 func controlReadRepository(brain string, spec session.Spec, scope *helper.Scope, input toolcontract.GitHubReadInput) (toolcontract.GitHubReadInput, error) {
+	return controlReadRepositoryUsing(brain, spec, scope, input, false)
+}
+
+func controlReadRepositoryUsing(brain string, spec session.Spec, scope *helper.Scope, input toolcontract.GitHubReadInput, correcting bool) (toolcontract.GitHubReadInput, error) {
+	refuse := func(message string) error {
+		if correcting {
+			return &toolcontract.ToolInputError{Message: message}
+		}
+		return effects.ErrAuthority
+	}
+
 	registered, err := repos.ByFullName(brain, input.Repo)
 	if err != nil {
+		if correcting && errors.Is(err, repos.ErrNotFound) {
+			return input, refuse("read repository is not registered; use the repository assigned to this work")
+		}
 		return input, err
 	}
 	b, err := blueprint.Load(blueprint.Path(brain))
@@ -234,18 +252,18 @@ func controlReadRepository(brain string, spec session.Spec, scope *helper.Scope,
 		return input, err
 	}
 	if slices.Contains(b.Deny.Repos, registered.Name) || slices.Contains(b.Deny.Repos, registered.FullName) {
-		return input, effects.ErrAuthority
+		return input, refuse("read repository is denied; use an allowed repository assigned to this work")
 	}
 	base := input.Base
 	if base == "" {
 		base = registered.Default
 	}
 	if !slices.Contains(registered.Branches, base) {
-		return input, effects.ErrAuthority
+		return input, refuse("read base is not registered; use the registered work base, or github_commit with sha for a head ref")
 	}
 	for _, branch := range []string{registered.Default, base} {
 		if slices.Contains(b.Deny.Branches, blueprint.RepoBranch{Repo: registered.Name, Branch: branch}) {
-			return input, effects.ErrAuthority
+			return input, refuse("read base is denied; use an allowed registered work base")
 		}
 	}
 	ix, err := store.ReadIndex(brain)
@@ -270,7 +288,7 @@ func controlReadRepository(brain string, spec session.Spec, scope *helper.Scope,
 		}
 	}
 	if !allowed {
-		return input, effects.ErrAuthority
+		return input, refuse("read repository and base are outside this work; use the repository and base assigned to this work")
 	}
 	input.Repo, input.Base = registered.FullName, base
 	return input, nil
@@ -420,7 +438,7 @@ func captureCoordinatorReadSourceLocked(ctx context.Context, brain string, origi
 	if err := (helper.Service{Brain: brain}).CheckWorkControlAdmission(ctx, source.Input.Target.WorkID); err != nil {
 		return controlrecord.ImmutableRef{}, err
 	}
-	read, err = controlReadRepository(brain, source.Spec, work, read)
+	read, err = controlReadRepositoryInput(brain, source.Spec, work, read)
 	if err != nil {
 		return controlrecord.ImmutableRef{}, err
 	}
@@ -468,7 +486,7 @@ func captureHelperReadSourceLocked(ctx context.Context, brain string, originalRe
 		if err != nil {
 			return err
 		}
-		pre.Input, err = controlReadRepository(brain, session.Spec{Task: job.Scope.OwnerID, EpicID: job.Scope.EpicID}, &pre.Work, read)
+		pre.Input, err = controlReadRepositoryInput(brain, session.Spec{Task: job.Scope.OwnerID, EpicID: job.Scope.EpicID}, &pre.Work, read)
 		if err != nil {
 			return err
 		}

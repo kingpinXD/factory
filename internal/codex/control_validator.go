@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"reflect"
 
@@ -332,16 +333,20 @@ func controlValueDigest(v any) effects.Digest { b, _ := json.Marshal(v); return 
 var _ effects.ControlValidator = (*FactoryControlValidator)(nil)
 
 type ControlReadProof struct {
-	Schema      int                              `json:"schema"`
-	Original    controlrecord.OriginalRequestRef `json:"original"`
-	Result      ProgramReadResultRef             `json:"result"`
-	Unavailable bool                             `json:"unavailable"`
-	NoAction    *ProgramReadNoActionRef          `json:"no_action,omitempty"`
-	InputAbsent *ProgramReadInputAbsentRef       `json:"input_absent,omitempty"`
+	Schema       int                              `json:"schema"`
+	ReplyVersion int                              `json:"reply_version,omitempty"`
+	Original     controlrecord.OriginalRequestRef `json:"original"`
+	Result       ProgramReadResultRef             `json:"result"`
+	Unavailable  bool                             `json:"unavailable"`
+	NoAction     *ProgramReadNoActionRef          `json:"no_action,omitempty"`
+	InputAbsent  *ProgramReadInputAbsentRef       `json:"input_absent,omitempty"`
 }
 
 func StoreControlReadNoActionProof(ctx context.Context, brain string, original controlrecord.OriginalRequestRef, ref ProgramReadNoActionRef) (controlrecord.ImmutableRef, json.RawMessage, error) {
-	proof := ControlReadProof{Schema: 2, Original: original, Unavailable: true, NoAction: &ref}
+	proof := ControlReadProof{Schema: 2, ReplyVersion: 1, Original: original, Unavailable: true, NoAction: &ref}
+	if retained, reply, err := retainedControlReadProof(ctx, brain, proof); err != nil || retained != (controlrecord.ImmutableRef{}) {
+		return retained, reply, err
+	}
 	if err := validateControlReadSource(ctx, brain, proof); err != nil {
 		return controlrecord.ImmutableRef{}, nil, err
 	}
@@ -361,7 +366,10 @@ func StoreControlReadNoActionProof(ctx context.Context, brain string, original c
 }
 
 func StoreControlReadInputAbsentProof(ctx context.Context, brain string, original controlrecord.OriginalRequestRef, ref ProgramReadInputAbsentRef) (controlrecord.ImmutableRef, json.RawMessage, error) {
-	proof := ControlReadProof{Schema: 2, Original: original, Unavailable: true, InputAbsent: &ref}
+	proof := ControlReadProof{Schema: 2, ReplyVersion: 1, Original: original, Unavailable: true, InputAbsent: &ref}
+	if retained, reply, err := retainedControlReadProof(ctx, brain, proof); err != nil || retained != (controlrecord.ImmutableRef{}) {
+		return retained, reply, err
+	}
 	if err := validateControlReadSource(ctx, brain, proof); err != nil {
 		return controlrecord.ImmutableRef{}, nil, err
 	}
@@ -378,6 +386,27 @@ func StoreControlReadInputAbsentProof(ctx context.Context, brain string, origina
 		return controlrecord.ImmutableRef{}, nil, err
 	}
 	return controlrecord.ImmutableRef{Path: name, SHA256: sha256.Sum256(data)}, reply, nil
+}
+
+func retainedControlReadProof(ctx context.Context, brain string, expected ControlReadProof) (controlrecord.ImmutableRef, json.RawMessage, error) {
+	name := controlReadProofPath(brain, expected.Original)
+	data, err := readProgramArtifactFile(name)
+	if errors.Is(err, os.ErrNotExist) {
+		return controlrecord.ImmutableRef{}, nil, nil
+	}
+	if err != nil {
+		return controlrecord.ImmutableRef{}, nil, err
+	}
+	ref := controlrecord.ImmutableRef{Path: name, SHA256: sha256.Sum256(data)}
+	actual, reply, err := ReadControlReadProof(ctx, brain, ref)
+	if err != nil {
+		return controlrecord.ImmutableRef{}, nil, err
+	}
+	actual.ReplyVersion = expected.ReplyVersion
+	if !reflect.DeepEqual(actual, expected) {
+		return controlrecord.ImmutableRef{}, nil, effects.ErrEvidence
+	}
+	return ref, reply, nil
 }
 
 func controlReadProofPath(brain string, original controlrecord.OriginalRequestRef) string {
@@ -399,13 +428,16 @@ func FindControlReadProof(ctx context.Context, brain string, original controlrec
 }
 
 func StoreControlReadProof(ctx context.Context, brain string, original controlrecord.OriginalRequestRef, result ProgramReadResultRef) (controlrecord.ImmutableRef, json.RawMessage, error) {
-	proof := ControlReadProof{Schema: 2, Original: original, Result: result}
+	proof := ControlReadProof{Schema: 2, ReplyVersion: 1, Original: original, Result: result}
 	evidence, err := ReadProgramReadEvidenceLocal(ctx, brain, result)
 	var unavailable *gh.ProgramReadUnavailable
 	if err != nil && !errors.As(err, &unavailable) {
 		return controlrecord.ImmutableRef{}, nil, err
 	}
 	proof.Unavailable = unavailable != nil
+	if retained, reply, err := retainedControlReadProof(ctx, brain, proof); err != nil || retained != (controlrecord.ImmutableRef{}) {
+		return retained, reply, err
+	}
 	if err := validateControlReadSource(ctx, brain, proof); err != nil {
 		return controlrecord.ImmutableRef{}, nil, err
 	}
@@ -436,14 +468,14 @@ func ReadControlReadProof(ctx context.Context, brain string, ref controlrecord.I
 	if err := toolcontract.DecodeBroker(data, &proof); err != nil {
 		return proof, nil, err
 	}
-	if proof.Schema != 2 || ref.Path != controlReadProofPath(brain, proof.Original) || !bytes.Equal(data, mustControlJSON(proof)) {
+	if proof.Schema != 2 || proof.ReplyVersion < 0 || proof.ReplyVersion > 1 || ref.Path != controlReadProofPath(brain, proof.Original) || !bytes.Equal(data, mustControlJSON(proof)) {
 		return proof, nil, effects.ErrEvidence
 	}
 	if err := validateControlReadSource(ctx, brain, proof); err != nil {
 		return proof, nil, err
 	}
 	if proof.NoAction != nil || proof.InputAbsent != nil {
-		reply, err := controlReadNoActionReply()
+		reply, err := controlReadNoActionReplyVersion(proof.ReplyVersion)
 		return proof, reply, err
 	}
 	result, err := ReadProgramReadEvidenceLocal(ctx, brain, proof.Result)
@@ -454,7 +486,7 @@ func ReadControlReadProof(ctx context.Context, brain string, ref controlrecord.I
 	if proof.Unavailable != (unavailable != nil) {
 		return proof, nil, effects.ErrEvidence
 	}
-	reply, err := controlReadPublicReply(result)
+	reply, err := controlReadPublicReplyVersion(result, proof.ReplyVersion)
 	return proof, reply, err
 }
 
@@ -546,12 +578,28 @@ func validateControlReadSourceInput(ctx context.Context, brain string, proof Con
 }
 
 func controlReadNoActionReply() (json.RawMessage, error) {
-	return json.Marshal(ToolFailure{ToolError: "GitHub evidence is unavailable because the programme-owned read did not execute."})
+	return controlReadNoActionReplyVersion(1)
+}
+
+func controlReadNoActionReplyVersion(version int) (json.RawMessage, error) {
+	failure := ToolFailure{ToolError: "GitHub evidence is unavailable because the programme-owned read did not execute."}
+	if version == 1 {
+		failure.Code = "read_not_executed"
+	}
+	return json.Marshal(failure)
 }
 
 func controlReadPublicReply(result ProgramReadResult) (json.RawMessage, error) {
-	if result.Failure != "" {
-		return json.Marshal(ToolFailure{ToolError: "GitHub evidence is unavailable because the programme-owned read failed."})
+	return controlReadPublicReplyVersion(result, 1)
+}
+
+func controlReadPublicReplyVersion(result ProgramReadResult, version int) (json.RawMessage, error) {
+	if result.Failure != "" || version == 1 && bytes.Equal(bytes.TrimSpace(result.ReadJSON), []byte("null")) {
+		failure := ToolFailure{ToolError: "GitHub evidence is unavailable because the programme-owned read failed."}
+		if version == 1 {
+			failure.Code = "read_unavailable"
+		}
+		return json.Marshal(failure)
 	}
 	if result.Base != nil || len(result.ReadJSON) == 0 {
 		return nil, effects.ErrEvidence
@@ -567,7 +615,11 @@ func controlReadPublicReply(result ProgramReadResult) (json.RawMessage, error) {
 		return nil, err
 	}
 	if len(reply) > toolcontract.ControlLimit {
-		return json.Marshal(ToolFailure{ToolError: "Read evidence exceeds the control reply limit."})
+		failure := ToolFailure{ToolError: "Read evidence exceeds the control reply limit."}
+		if version == 1 {
+			failure.Code = "read_output_limit"
+		}
+		return json.Marshal(failure)
 	}
 	return reply, nil
 }

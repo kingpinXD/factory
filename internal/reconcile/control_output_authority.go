@@ -400,7 +400,7 @@ func buildControlOutputLocked(ctx context.Context, brain string, originalRef con
 		return req, effects.ErrEvidence
 	}
 	if p.Path != path && p.Path != filepath.Base(path) {
-		return req, effects.ErrAuthority
+		return req, &toolcontract.ToolInputError{Message: "write only the exact reserved output path through managed_files"}
 	}
 	caller := helper.HelperOutputCaller{Scope: job.Scope, JobID: job.ID, Generation: job.Generation, Round: job.Round, ThreadID: call.ThreadID, TurnID: call.TurnID, CallID: call.CallID}
 	authority, _, err := nativeAuthority(ctx, brain, job.Scope.EpicID, job.Scope.OwnerID, true, nil, verify)

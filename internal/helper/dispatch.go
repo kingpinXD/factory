@@ -266,7 +266,7 @@ func (s Service) submitManagedLocked(ctx context.Context, db *ledger, parentID s
 		return Accepted{}, err
 	}
 	if db.Keys[requestKey(req)] == "" && (p.Job.State != "running" || q.Yield) {
-		return Accepted{}, fmt.Errorf("nested submit requires executing parent before yield")
+		return Accepted{}, &toolcontract.ToolInputError{Message: "nested submit requires executing parent before yield; yield only after submitting every child"}
 	}
 	return s.submitLocked(ctx, db, req, scope, true)
 }

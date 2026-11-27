@@ -13,6 +13,7 @@ import (
 	"github.com/kingpinXD/factory/internal/codex"
 	"github.com/kingpinXD/factory/internal/controlrecord"
 	"github.com/kingpinXD/factory/internal/effects"
+	"github.com/kingpinXD/factory/internal/events"
 	"github.com/kingpinXD/factory/internal/gh"
 	"github.com/kingpinXD/factory/internal/helper"
 	"github.com/kingpinXD/factory/internal/reconcile"
@@ -201,7 +202,7 @@ func coordinatorControlV2(ctx context.Context, brain string, attempt codex.Attem
 			stage = "read_source_capture"
 			witness, err = reconcile.CaptureCoordinatorReadSourceLocked(ctx, brain, originalRef, reconcile.ControlReadDirect, writer)
 			if err != nil {
-				return nil, err
+				return correctedControlReply(err)
 			}
 			stage = "read_source_read"
 			pre, err := reconcile.ReadControlReadPreSourceLocal(ctx, brain, witness)
@@ -648,7 +649,7 @@ func helperControlV2(ctx context.Context, brain, id string, generation, round in
 		}
 		pre, err := reconcile.CaptureHelperReadSourceLocked(ctx, brain, originalRef, reconcile.ControlReadDirect)
 		if err != nil {
-			return nil, err
+			return correctedControlReply(err)
 		}
 		admission, err := reconcile.BindHelperReadSourceLocked(ctx, brain, pre)
 		if err != nil {
@@ -732,7 +733,7 @@ func helperControlV2(ctx context.Context, brain, id string, generation, round in
 		}
 	} else {
 		switch envelope.Op {
-		case "brain_read", "inbox", "lease_check", "result":
+		case "brain_read", "inbox", "lease_check", "result", "heartbeat", "intent", "done", "error":
 		default:
 			return nil, fmt.Errorf("%w: concrete helper %s receipt integration is required", reconcile.ErrCodexIntegration, envelope.Op)
 		}
@@ -748,13 +749,14 @@ func helperControlV2(ctx context.Context, brain, id string, generation, round in
 	var value any
 	if invocation.Tool == toolcontract.ManagedFiles {
 		var content []byte
-		content, err = readCoordinatorFile(controlInput.Target.Path, controlLimit)
-		if errors.Is(err, os.ErrNotExist) {
-			err = &codex.ToolInputError{Message: "task artifact does not exist yet; use an existing declared artifact path"}
-		}
+		content, err = readHelperArtifact(controlInput.Target.Path)
 		value = map[string]string{"text": string(content)}
 	} else {
-		value, err = managedControl(ctx, service, id, generation, payload)
+		if text, ok := input.(*toolcontract.TextInput); ok {
+			value, err = helperControlEventV2(ctx, service, job, originalRef, envelope.Op, *text)
+		} else {
+			value, err = managedControl(ctx, service, id, generation, payload)
+		}
 	}
 	if err != nil {
 		value, err = correctedControlReply(err)
@@ -767,7 +769,7 @@ func helperControlV2(ctx context.Context, brain, id string, generation, round in
 		return nil, err
 	}
 	if len(reply) > toolcontract.ControlLimit {
-		return nil, fmt.Errorf("helper result exceeds transport limit")
+		return correctedControlReply(&codex.ToolInputError{Message: "helper result exceeds transport limit; inspect a smaller stored result or its declared artifact"})
 	}
 	if err := recheckHelperV2(ctx, brain, service, job, call); err != nil {
 		return nil, err
@@ -787,4 +789,37 @@ func recheckHelperV2(ctx context.Context, brain string, service helper.Service, 
 		return codex.ValidateHelperAttempt(brain, job)
 	})
 	return err
+}
+
+func helperControlEventV2(ctx context.Context, service helper.Service, job helper.Job, original controlrecord.OriginalRequestRef, op string, input toolcontract.TextInput) (any, error) {
+	encoded, err := json.Marshal(original)
+	if err != nil {
+		return nil, err
+	}
+	key := fmt.Sprintf("helper-control:%x", sha256.Sum256(encoded))
+	target := job.Scope.WorkID
+	if target == "" {
+		target = job.Scope.OwnerID
+	}
+	if op == "heartbeat" && job.Scope.SetID != "" {
+		target = job.Scope.SetID
+	}
+	var receipt events.EventReceipt
+	_, err = service.WithManagedAdmission(ctx, job.ID, job.Generation, func(helper.Job) error {
+		ix, err := store.ReadIndex(service.Brain)
+		if err != nil {
+			return err
+		}
+		entry, err := ix.Lookup(target)
+		if err != nil {
+			return err
+		}
+		ref, err := events.AppendWithReceipt(store.EventsPath(entry.Dir), events.Event{Kind: op, Sender: job.Scope.OwnerID, Text: input.Text, Lease: job.Scope.Lease, Key: key}, input.Key)
+		if err != nil {
+			return err
+		}
+		receipt, err = events.ReadEventReceipt(ref)
+		return err
+	})
+	return map[string]any{"schema_version": 1, "op": op, "seq": receipt.Event.Seq}, err
 }

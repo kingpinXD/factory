@@ -497,8 +497,12 @@ func controlLock(ctx context.Context, brain string) (func() error, error) {
 	}
 }
 
+type coordinatorFileRefusal struct{ message string }
+
+func (e *coordinatorFileRefusal) Error() string { return e.message }
+
 func readCoordinatorFile(full string, limit int) ([]byte, error) {
-	f, err := os.OpenFile(full, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := os.OpenFile(full, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -508,14 +512,14 @@ func readCoordinatorFile(full string, limit int) ([]byte, error) {
 		return nil, err
 	}
 	if !st.Mode().IsRegular() || st.Size() > int64(limit) {
-		return nil, fmt.Errorf("invalid output file")
+		return nil, &coordinatorFileRefusal{message: "invalid output file"}
 	}
 	if raw, ok := st.Sys().(*syscall.Stat_t); !ok || raw.Nlink != 1 {
-		return nil, fmt.Errorf("output aliases are not allowed")
+		return nil, &coordinatorFileRefusal{message: "output aliases are not allowed"}
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
 	if len(data) > limit {
-		return nil, fmt.Errorf("output exceeds limit")
+		return nil, &coordinatorFileRefusal{message: "output exceeds limit"}
 	}
 	return data, err
 }
@@ -530,6 +534,10 @@ func codexHelperInputError(err error) error {
 	}
 	if errors.Is(err, helper.ErrOutputPath) {
 		return inputError("file output requires a canonical absolute output_path under the work directory; this request was not admitted")
+	}
+	var occupied *helper.DispatchOccupiedError
+	if errors.As(err, &occupied) {
+		return inputError(occupied.Error() + "; inspect the existing helper result and wait; this request was not admitted")
 	}
 	var reply *helper.ReplyOutputError
 	if errors.As(err, &reply) {

@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -86,23 +87,28 @@ func validateRequest(r Request) error {
 	}
 	return nil
 }
+
+type directoryRefusal struct{ message string }
+
+func (e *directoryRefusal) Error() string { return e.message }
+
 func canonicalDir(path string) (string, error) {
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return "", fmt.Errorf("noncanonical directory")
+		return "", &directoryRefusal{message: "noncanonical directory"}
 	}
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", err
 	}
 	if real != path {
-		return "", fmt.Errorf("directory alias")
+		return "", &directoryRefusal{message: "directory alias"}
 	}
 	st, err := os.Stat(real)
 	if err != nil {
 		return "", err
 	}
 	if !st.IsDir() {
-		return "", fmt.Errorf("not a directory")
+		return "", &directoryRefusal{message: "not a directory"}
 	}
 	return real, nil
 }
@@ -233,7 +239,10 @@ func (s Service) submitLocked(ctx context.Context, db *ledger, req Request, scop
 			return fmt.Errorf("existing PR revision mode requires Codex")
 		}
 		routes := sel.Routes[req.Component]
-		if sel.SchemaVersion != 1 || !brokerSelection(sel) || sel.EpicID != scope.EpicID || sel.Profile.MaxActiveHelpers != 1 || len(routes) != 1 || routes[0].Provider != helperProvider(sel) || routes[0].Model == "" {
+		if len(routes) != 1 {
+			return &toolcontract.ToolInputError{Message: "component has no single pinned helper route; choose an available helper component"}
+		}
+		if sel.SchemaVersion != 1 || !brokerSelection(sel) || sel.EpicID != scope.EpicID || sel.Profile.MaxActiveHelpers != 1 || routes[0].Provider != helperProvider(sel) || routes[0].Model == "" {
 			return fmt.Errorf("unsupported or missing pinned helper route")
 		}
 		bprint, err := blueprint.Load(blueprint.Path(s.Brain))
@@ -241,7 +250,10 @@ func (s Service) submitLocked(ctx context.Context, db *ledger, req Request, scop
 			return err
 		}
 		c, ok := bprint.Components[req.Component]
-		if !ok || c.RunsAs != blueprint.RunsAsHelper || len(c.Outputs) == 0 {
+		if !ok || c.RunsAs != blueprint.RunsAsHelper {
+			return &toolcontract.ToolInputError{Message: "unknown helper output contract; choose a declared helper component"}
+		}
+		if len(c.Outputs) == 0 {
 			return fmt.Errorf("unknown helper output contract")
 		}
 		var uuid [16]byte
@@ -335,9 +347,13 @@ func reserve(db *ledger, j Job, c blueprint.Component, path string, round int, a
 	}
 	rel, err := filepath.Rel(j.Scope.OutputRoot, path)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return fmt.Errorf("output escapes authority")
+		return &toolcontract.ToolInputError{Message: "output escapes authority; choose the component output path under the authoritative output root"}
 	}
 	if _, err = canonicalDir(filepath.Dir(path)); err != nil {
+		var refusal *directoryRefusal
+		if errors.As(err, &refusal) || errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+			return &toolcontract.ToolInputError{Message: "choose an existing canonical output directory without symlinks"}
+		}
 		return err
 	}
 	if artifactSet == "" {
@@ -355,16 +371,16 @@ func reserve(db *ledger, j Job, c blueprint.Component, path string, round int, a
 		}
 	}
 	if !match {
-		return fmt.Errorf("output does not match component artifact contract")
+		return &toolcontract.ToolInputError{Message: "output does not match component artifact contract; use the declared component path"}
 	}
 	if _, err = os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		if err != nil {
 			return err
 		}
-		return fmt.Errorf("existing unowned output")
+		return &toolcontract.ToolInputError{Message: "existing unowned output; choose a fresh component output version"}
 	}
 	if _, ok := db.Reservations[path]; ok {
-		return fmt.Errorf("output already reserved")
+		return &toolcontract.ToolInputError{Message: "output already reserved"}
 	}
 	db.Reservations[path] = fmt.Sprintf("%s:%d", j.ID, round)
 	return nil
@@ -600,7 +616,7 @@ func (s Service) continueLocked(ctx context.Context, db *ledger, id string, req 
 			switch parent.Job.State {
 			case "running":
 				if r.Job.State != "completed" || parent.Rounds[parent.Job.Round].Yield {
-					return fmt.Errorf("executing parent can only continue its completed child before yield")
+					return &toolcontract.ToolInputError{Message: "executing parent can only continue its completed child before yield; inspect the child result and wait for confirmed completion"}
 				}
 				registerParent = parent
 			case "waiting_children", "blocked":
@@ -611,7 +627,7 @@ func (s Service) continueLocked(ctx context.Context, db *ledger, id string, req 
 					}
 				}
 				if !found {
-					return fmt.Errorf("child belongs to an earlier parent round")
+					return &toolcontract.ToolInputError{Message: "child belongs to an earlier parent round; use a child submitted in the current round"}
 				}
 			default:
 				return fmt.Errorf("parent no longer waiting for child")

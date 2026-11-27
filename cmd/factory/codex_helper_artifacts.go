@@ -2,8 +2,11 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/kingpinXD/factory/internal/blueprint"
 	"github.com/kingpinXD/factory/internal/codex"
@@ -69,6 +72,9 @@ func helperArtifactPath(ctx context.Context, brain string, job helper.Job, name 
 		return deny()
 	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(full))
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+		return deny()
+	}
 	if err != nil {
 		return "", err
 	}
@@ -76,4 +82,16 @@ func helperArtifactPath(ctx context.Context, brain string, job helper.Job, name 
 		return deny()
 	}
 	return full, nil
+}
+
+func readHelperArtifact(full string) ([]byte, error) {
+	data, err := readCoordinatorFile(full, controlLimit)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, &codex.ToolInputError{Message: "task artifact does not exist yet; use an existing declared artifact path"}
+	}
+	var refusal *coordinatorFileRefusal
+	if errors.As(err, &refusal) || errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.ENOTDIR) {
+		return nil, &codex.ToolInputError{Message: "task artifact must be a regular file of at most 1 MiB without symlinks or hardlink aliases; use an existing declared artifact path"}
+	}
+	return data, err
 }

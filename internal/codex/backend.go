@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -398,6 +399,49 @@ func helperBinding(job helper.Job) []string {
 	return []string{"--job", job.ID, "--generation", strconv.Itoa(job.Generation), "--round", strconv.Itoa(job.Round)}
 }
 
+// Decode the binding separately so invalid model arguments cannot invalidate it.
+func decodeHelperInvocation(data []byte) (ToolInvocation, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil || token != json.Delim('{') {
+		return ToolInvocation{}, ErrObservationUnknown
+	}
+	fields := map[string]json.RawMessage{}
+	for decoder.More() {
+		key, err := decoder.Token()
+		if err != nil {
+			return ToolInvocation{}, ErrObservationUnknown
+		}
+		name, ok := key.(string)
+		if !ok || fields[name] != nil {
+			return ToolInvocation{}, ErrObservationUnknown
+		}
+		var value json.RawMessage
+		if decoder.Decode(&value) != nil {
+			return ToolInvocation{}, ErrObservationUnknown
+		}
+		fields[name] = value
+	}
+	if _, err := decoder.Token(); err != nil || decoder.Decode(new(any)) != io.EOF {
+		return ToolInvocation{}, ErrObservationUnknown
+	}
+	arguments := fields["arguments"]
+	if len(arguments) == 0 {
+		return ToolInvocation{}, ErrObservationUnknown
+	}
+	fields["arguments"] = json.RawMessage(`{}`)
+	binding, err := json.Marshal(fields)
+	if err != nil {
+		return ToolInvocation{}, ErrObservationUnknown
+	}
+	invocation, err := DecodeToolInvocation(binding)
+	if err != nil {
+		return ToolInvocation{}, ErrObservationUnknown
+	}
+	invocation.Arguments = arguments
+	return invocation, nil
+}
+
 func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt, environment RemoteEnvironment, event Message) error {
 	if len(event.ID) > 0 {
 		var timings *phasetime.Recorder
@@ -455,13 +499,13 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 			return HelperToolFailure("authority_check_refused", checkErr)
 		}
 		if a.Job.Scope.CodexContract == 2 {
-			invocation, err := DecodeToolInvocation(event.Params)
+			invocation, err := decodeHelperInvocation(event.Params)
 			if err != nil {
 				return err
 			}
 			arguments, err := ToolArguments(invocation)
 			if err != nil {
-				return err
+				return replyHelperToolFailure(ctx, p, event, "tool arguments must be one JSON object within the 1 MiB limit")
 			}
 			call.Arguments = arguments
 		}
@@ -476,7 +520,7 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 				if errors.As(err, &input) {
 					return replyHelperToolFailure(ctx, p, event, input.Message)
 				}
-				return err
+				return replyHelperToolFailure(ctx, p, event, "tool arguments must be one JSON object without duplicate fields or null values")
 			}
 			arguments.Op, arguments.Payload = envelope.Op, envelope.Payload
 		} else if err := decodeToolPayload(call.Arguments, &arguments); err != nil {
@@ -527,7 +571,7 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 			remote, err := OpenRemoteClient(ctx, environment)
 			connectDone()
 			if err != nil {
-				return err
+				return HelperToolFailure("remote_connection_failed", err)
 			}
 			defer remote.Close()
 			var output any
@@ -546,7 +590,7 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 				if errors.As(err, &input) {
 					return replyHelperToolFailure(ctx, p, event, input.Message)
 				}
-				return err
+				return HelperToolFailure("remote_operation_failed", err)
 			}
 			data, err := json.Marshal(output)
 			if err != nil {
@@ -555,7 +599,7 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 			return replyHelperTimed(ctx, p, event, map[string]any{"contentItems": []any{map[string]any{"type": "inputText", "text": string(data)}}, "success": true}, nil)
 		}
 		if call.Tool != "factory_helper" && !reserved && !artifactRead {
-			return replyHelperTimed(ctx, p, event, nil, fmt.Errorf("unsupported scoped helper tool"))
+			return replyHelperToolFailure(ctx, p, event, "unsupported scoped helper tool; use an advertised managed tool")
 		}
 		args = append([]string{"codex-control", "--brain", b.Brain}, helperBinding(a.Job)...)
 		toolCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -573,25 +617,33 @@ func (b *Backend) helperEvent(ctx context.Context, p *Protocol, a *helperAttempt
 		controlDone()
 		timings.Read(controlStderr.Bytes())
 		if err := controlErr; err != nil {
-			if call.Tool == "factory_helper" {
-				err = decodeHelperToolFailure(out.Bytes(), err)
-			}
+			err = decodeHelperToolFailure(out.Bytes(), err)
 			if helperToolFailureReason(err) == "helper_control_failed" {
 				err = HelperToolFailure("control_subprocess_failed", err)
 			}
 			return err
 		}
 		var failure ToolFailure
+		// Older durable read proofs may contain null. Refuse only at the model
+		// boundary so their recorded bytes and proof hashes stay unchanged.
+		if call.Tool == "factory_helper" && (strings.HasPrefix(arguments.Op, "github_") || arguments.Op == "issue_read" || arguments.Op == "issue_children") && bytes.Equal(bytes.TrimSpace(out.Bytes()), []byte("null")) {
+			return replyHelperToolFailure(ctx, p, event, `{"tool_error":"Programme evidence is unavailable because the programme-owned read returned no result.","code":"read_unavailable"}`)
+		}
 		if a.Job.Scope.CodexContract == 2 {
 			if _, err := DecodeToolReply(out.Bytes()); err != nil {
 				return HelperToolFailure("control_reply_undecodable", err)
 			}
 		}
-		if !json.Valid(out.Bytes()) || json.Unmarshal(out.Bytes(), &failure) != nil {
+		if !json.Valid(out.Bytes()) || bytes.HasPrefix(bytes.TrimSpace(out.Bytes()), []byte("{")) && json.Unmarshal(out.Bytes(), &failure) != nil {
 			return HelperToolFailure("control_reply_undecodable", fmt.Errorf("invalid Codex helper control response"))
 		}
 		if failure.ToolError != "" {
-			return replyHelperToolFailure(ctx, p, event, failure.ToolError)
+			message := failure.ToolError
+			if failure.Code != "" {
+				data, _ := json.Marshal(failure)
+				message = string(data)
+			}
+			return replyHelperToolFailure(ctx, p, event, message)
 		}
 		return replyHelperTimed(ctx, p, event, map[string]any{"contentItems": []any{map[string]any{"type": "inputText", "text": out.String()}}, "success": true}, nil)
 	}

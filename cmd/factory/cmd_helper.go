@@ -526,6 +526,10 @@ func inlineResult(r helper.RoundResult) (transportedResult, error) {
 		}
 		data, err := boundedFile(v.path, 384*1024)
 		if err != nil {
+			var budget *fileReadBudgetError
+			if errors.As(err, &budget) {
+				return out, &codex.ToolInputError{Message: "helper result artifact exceeds the inline read limit; read its declared artifact separately"}
+			}
 			return out, err
 		}
 		sum := sha256.Sum256(data)
@@ -545,7 +549,7 @@ func inlineResult(r helper.RoundResult) (transportedResult, error) {
 		return out, err
 	}
 	if len(encoded) > controlLimit {
-		return out, fmt.Errorf("inline result exceeds transport limit")
+		return out, &codex.ToolInputError{Message: "helper inline result exceeds transport limit; read its declared artifacts separately"}
 	}
 	return out, nil
 }

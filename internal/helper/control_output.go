@@ -6,11 +6,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -347,7 +347,7 @@ func (s Service) validateOutputCaller(ctx context.Context, db *ledger, p Control
 	if err != nil {
 		return err
 	}
-	if r.Job.Scope != c.Scope || c.Round < 1 || r.Rounds[c.Round] == nil || r.Rounds[c.Round].Output != p.Path || db.Reservations[p.Path] != fmt.Sprintf("%s:%d", c.JobID, c.Round) {
+	if r.Job.Scope != c.Scope || c.Round < 1 || r.Rounds[c.Round] == nil || r.Rounds[c.Round].Output != p.Path || !ownsControlOutput(db, r, c.Round, p.Path) {
 		return ErrAuthority
 	}
 	if retained {
@@ -366,6 +366,25 @@ func (s Service) validateOutputCaller(ctx context.Context, db *ledger, p Control
 	return nil
 }
 
+func ownsControlOutput(db *ledger, r *jobRecord, round int, path string) bool {
+	prefix := r.Job.ID + ":"
+	reservation := db.Reservations[path]
+	if !strings.HasPrefix(reservation, prefix) {
+		return false
+	}
+	reservedRound, err := strconv.Atoi(strings.TrimPrefix(reservation, prefix))
+	if err != nil || reservedRound < 1 || reservedRound > round || reservation != prefix+strconv.Itoa(reservedRound) {
+		return false
+	}
+	for n := reservedRound; n <= round; n++ {
+		q := r.Rounds[n]
+		if q == nil || q.Output != path || n < round && q.Result.OutputFile != "" {
+			return false
+		}
+	}
+	return true
+}
+
 func (s Service) ControlOutputTargetLocked(ctx context.Context, call controlrecord.HelperCall) (Job, string, error) {
 	var job Job
 	var path string
@@ -378,7 +397,10 @@ func (s Service) ControlOutputTargetLocked(ctx context.Context, call controlreco
 			return ErrAuthority
 		}
 		q := r.Rounds[call.Round]
-		if q.Output == "" || db.Reservations[q.Output] != fmt.Sprintf("%s:%d", call.JobID, call.Round) {
+		if q.Output == "" {
+			return &toolcontract.ToolInputError{Message: "this helper has no reserved output; return the result as a reply instead of writing a report"}
+		}
+		if !ownsControlOutput(db, r, call.Round, q.Output) {
 			return ErrAuthority
 		}
 		job, path = r.Job, q.Output

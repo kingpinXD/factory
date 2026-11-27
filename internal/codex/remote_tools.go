@@ -134,15 +134,14 @@ func managedFile(ctx context.Context, client *RemoteClient, worktree, op string,
 	}
 	if op == "read" || op == "append" {
 		if err = client.Call(ctx, "fs/readFile", map[string]any{"path": uri, "followSymlinks": false}, &existing); err != nil {
-			var rpc *RPCError
-			if errors.As(err, &rpc) && (strings.Contains(rpc.Message, "No such file or directory") || strings.Contains(rpc.Message, "os error 2")) {
-				return nil, toolInputError("file does not exist; check the exact path or create it with managed_files op=write")
-			}
-			return nil, err
+			return nil, managedPathRefusal(err)
 		}
 		data, e := base64.StdEncoding.DecodeString(existing.Data)
-		if e != nil || len(data) > 1<<20 {
-			return nil, fmt.Errorf("contained file exceeds read limit")
+		if e != nil {
+			return nil, fmt.Errorf("contained file data is malformed")
+		}
+		if len(data) > 1<<20 {
+			return nil, toolInputError("contained file exceeds the 1 MiB read limit; use managed_terminal to inspect a smaller range")
 		}
 		if op == "read" {
 			return map[string]string{"text": string(data)}, nil
@@ -153,9 +152,35 @@ func managedFile(ctx context.Context, client *RemoteClient, worktree, op string,
 		return nil, toolInputError("file text exceeds the 1 MiB write limit")
 	}
 	if err = client.Call(ctx, "fs/writeFile", map[string]any{"path": uri, "dataBase64": base64.StdEncoding.EncodeToString([]byte(text)), "followSymlinks": false}, nil); err != nil {
-		return nil, err
+		return nil, managedPathRefusal(err)
 	}
 	return map[string]bool{"written": true}, nil
+}
+
+// Only explicit filesystem precondition errors are safe to correct. Transport,
+// provider authority, and unknown write outcomes must remain fatal.
+func managedPathRefusal(err error) error {
+	var rpc *RPCError
+	if !errors.As(err, &rpc) {
+		return err
+	}
+	for _, refusal := range []struct {
+		indicators []string
+		message    string
+	}{
+		{[]string{"No such file or directory", "(os error 2)"}, "file does not exist; check the exact path or create it with managed_files op=write"},
+		{[]string{"Is a directory", "Not a directory", "(os error 20)", "(os error 21)"}, "path must name a regular file with an existing directory parent"},
+		{[]string{"Permission denied", "(os error 13)"}, "file permission refused this operation; choose a permitted repository path"},
+		{[]string{"Too many levels of symbolic links", "(os error 40)"}, "symlink access is refused; choose a regular file inside the assigned repository"},
+		{[]string{"Read-only file system", "(os error 30)"}, "file system is read only; choose a writable repository path"},
+	} {
+		for _, indicator := range refusal.indicators {
+			if strings.Contains(rpc.Message, indicator) {
+				return toolInputError(refusal.message)
+			}
+		}
+	}
+	return err
 }
 
 var ErrWriterUnknown = errors.New("contained command writer termination is unknown")
@@ -179,8 +204,9 @@ func managedTerminal(ctx context.Context, client *RemoteClient, owner Owner, pay
 		return nil, err
 	}
 	id := hash([]byte(request.Command + time.Now().UTC().Format(time.RFC3339Nano)))[:32]
+	startRefused := false
 	defer func() {
-		if resultErr == nil {
+		if resultErr == nil || startRefused {
 			return
 		}
 		stopCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -203,6 +229,9 @@ func managedTerminal(ctx context.Context, client *RemoteClient, owner Owner, pay
 		ID string `json:"processId"`
 	}
 	if err = client.Call(ctx, "process/start", map[string]any{"processId": id, "argv": []string{"/bin/sh", "-c", request.Command}, "cwd": cwd, "env": env, "envPolicy": policy, "tty": false, "pipeStdin": false, "arg0": nil}, &accepted); err != nil {
+		err = managedPathRefusal(err)
+		var input *ToolInputError
+		startRefused = errors.As(err, &input)
 		return nil, err
 	}
 	if accepted.ID != id {
@@ -230,8 +259,11 @@ func managedTerminal(ctx context.Context, client *RemoteClient, owner Owner, pay
 		}
 		for _, chunk := range response.Chunks {
 			data, e := base64.StdEncoding.DecodeString(chunk.Chunk)
-			if e != nil || output.Len()+len(data) > 1<<20 {
-				return nil, fmt.Errorf("contained command output limit exceeded")
+			if e != nil {
+				return nil, fmt.Errorf("contained command output is malformed")
+			}
+			if output.Len()+len(data) > 1<<20 {
+				return nil, toolInputError("contained command output limit exceeded; the command ran and was stopped. Inspect its effects before running another command with less output.")
 			}
 			output.Write(data)
 		}

@@ -46,6 +46,12 @@ func describeHostFailure(stage string, err error, diagnostics protocolDiagnostic
 	if stage == "tool_factory_helper" && (failure.Kind == "operation_failed" || failure.Kind != "cancelled" && errors.As(err, &helperFailure)) {
 		failure.SubReason = helperToolFailureReason(err)
 	}
+	if stage == "tool_managed_files" {
+		failure.SubReason = "managed_files_failed"
+		if errors.As(err, &helperFailure) {
+			failure.SubReason = helperToolFailureReason(err)
+		}
+	}
 	return failure
 }
 

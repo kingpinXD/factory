@@ -236,6 +236,9 @@ func (r *run) tickEntity(e *entity) {
 	}
 	r.prepare(e)
 	r.applyRequests(e)
+	if err := r.refreshQualificationHold(e); err != nil {
+		r.fail("%s: %v", e.id, err)
+	}
 	r.advance(e)
 }
 

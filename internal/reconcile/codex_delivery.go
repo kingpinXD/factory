@@ -42,22 +42,26 @@ func codexDeliveryRef(name string, fact codex.SettledSubmission) string {
 	return fmt.Sprintf("%s%s delivery %s (closed %s)", unknownCodexDeliveryRef, name, fact.Key, fact.ClosedAt.Format(time.RFC3339Nano))
 }
 
-// Only a successful user transition out of this particular hold releases it.
+// Only a successful user transition out of this particular hold releases it,
+// made for a request recorded after the hold.
 func codexDeliveryRetry(owner *entity, ref string) int {
-	held := false
+	hold := 0
 	for _, ev := range owner.evs {
 		if ev.Kind != events.KindTransition {
 			continue
 		}
 		if ev.To == stateNeedsYou {
-			held = ev.TriggerRef == ref
+			hold = 0
+			if ev.TriggerRef == ref {
+				hold = ev.Seq
+			}
 			continue
 		}
-		if !held || ev.From != stateNeedsYou || ev.Trigger != blueprint.TriggerUser {
+		if hold == 0 || ev.From != stateNeedsYou || ev.Trigger != blueprint.TriggerUser {
 			continue
 		}
 		req, ok := eventBySeq(owner, ev.TriggerRef)
-		if ok && req.Kind == events.KindRequest && req.Sender == senderUser && (req.Request == RequestRetry || req.Request == RequestAnswer) {
+		if ok && req.Seq > hold && req.Kind == events.KindRequest && req.Sender == senderUser && (req.Request == RequestRetry || req.Request == RequestAnswer) {
 			return req.Seq
 		}
 	}

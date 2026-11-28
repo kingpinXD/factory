@@ -52,6 +52,29 @@ func qualificationHoldRef(owner *entity, ref string) string {
 	return ref
 }
 
+// A hold names the verification current when it was made. When verification
+// changes again before the retry, the hold is remade for the current one, so
+// the status and DM name it and the next retry authorizes it.
+func (r *run) refreshQualificationHold(owner *entity) error {
+	held := owner.enteredBy.TriggerRef
+	if owner.cur.State != stateNeedsYou || !strings.HasPrefix(held, codexQualificationRef) {
+		return nil
+	}
+	ref, ok := r.codexQualificationChanged(owner)
+	if !ok || qualificationBase(ref) == qualificationBase(held) {
+		return nil
+	}
+	_, err := r.move(owner, fsm.Cur{State: stateNeedsYou, Prev: owner.cur.Prev, Since: r.now}, blueprint.TriggerTick, ref)
+	return err
+}
+
+// qualificationBase is the hold ref without its recovery or check suffix:
+// the old activation and the verification it changed to.
+func qualificationBase(ref string) string {
+	parts := strings.SplitN(strings.TrimPrefix(ref, codexQualificationRef), ":", 3)
+	return strings.Join(parts[:min(2, len(parts))], ":")
+}
+
 func qualificationHoldPrevious(owner *entity, next fsm.Cur, ref string) fsm.Cur {
 	if next.State != stateNeedsYou || !strings.HasPrefix(ref, codexQualificationRef) || !strings.Contains(ref, ":recovered:") {
 		return next

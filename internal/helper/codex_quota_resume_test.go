@@ -389,3 +389,123 @@ func TestCodexAdmissionBrokenLockIsNotPendingRead(t *testing.T) {
 		t.Fatalf("unavailable schedule mistaken for ordinary contention: %+v", got)
 	}
 }
+
+func TestCodexAdmissionRechecksAfterBlockingReset(t *testing.T) {
+	policy := QuotaPolicy{80, 88, 15 * time.Minute}
+	for _, tc := range []struct {
+		name string
+		edit func(q *QuotaSnapshot, at time.Time)
+		next time.Duration
+	}{
+		{"reset_10m", func(q *QuotaSnapshot, at time.Time) {
+			q.Windows[0].Used, q.Windows[0].ResetsAt = 100, at.Add(10*time.Minute)
+		}, 11 * time.Minute},
+		{"reset_beyond_hour", func(q *QuotaSnapshot, at time.Time) {
+			q.Windows[0].Used, q.Windows[0].ResetsAt = 100, at.Add(2*time.Hour)
+		}, time.Hour},
+		{"reset_at_hour_edge", func(q *QuotaSnapshot, at time.Time) {
+			q.Windows[0].Used, q.Windows[0].ResetsAt = 100, at.Add(59*time.Minute)
+		}, time.Hour},
+		{"hold_reset_10m", func(q *QuotaSnapshot, at time.Time) {
+			q.Windows[0].Used, q.Windows[0].ResetsAt = 85, at.Add(10*time.Minute)
+		}, 11 * time.Minute},
+		{"other_blocking_window_later", func(q *QuotaSnapshot, at time.Time) {
+			q.Windows[0].Used, q.Windows[0].ResetsAt = 100, at.Add(10*time.Minute)
+			q.Windows[1].Used = 100
+		}, time.Hour},
+		{"only_unblocked_window_resets_soon", func(q *QuotaSnapshot, at time.Time) {
+			q.Windows[0].ResetsAt = at.Add(10 * time.Minute)
+			q.Windows[1].Used = 100
+		}, time.Hour},
+		{"permission_denied_without_window", func(q *QuotaSnapshot, at time.Time) {
+			no := false
+			q.OrdinaryUsageAllowed = &no
+			q.Windows[0].ResetsAt = at.Add(10 * time.Minute)
+		}, time.Hour},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			brain := t.TempDir()
+			clock := &schedulingClock{at: time.Now().UTC()}
+			start := clock.Now()
+			var reads atomic.Int32
+			reader := usageFunc(func(context.Context) (QuotaSnapshot, error) {
+				reads.Add(1)
+				// A later read still over the limit reports the next window's reset.
+				q := admissionSnapshot(clock.Now(), 100, 10)
+				q.Windows[0].ResetsAt = clock.Now().Add(5 * time.Hour)
+				if reads.Load() == 1 {
+					q = admissionSnapshot(clock.Now(), 10, 10)
+					tc.edit(&q, clock.Now())
+				}
+				return q, nil
+			})
+			check := func() CodexAdmission {
+				return ReadCodexAdmissionQuota(context.Background(), brain, admissionSelection(), policy, reader, clock.Now)
+			}
+			got := check()
+			if got.Decision.State == "allowed" || got.Decision.State == "unknown" || !got.NextCheckAt.Equal(start.Add(tc.next)) {
+				t.Fatalf("next check %v after start, want %v: %+v", got.NextCheckAt.Sub(start), tc.next, got)
+			}
+			clock.Advance(tc.next - time.Second)
+			if got := check(); got.Decision.State == "allowed" || reads.Load() != 1 {
+				t.Fatalf("checked before schedule: %+v reads=%d", got, reads.Load())
+			}
+			clock.Advance(time.Second)
+			got = check()
+			if got.Decision.State != "pause" || reads.Load() != 2 || !got.NextCheckAt.Equal(clock.Now().Add(time.Hour)) {
+				t.Fatalf("due check must re-read and keep denying: %+v reads=%d", got, reads.Load())
+			}
+		})
+	}
+}
+
+func TestCodexAdmissionRejectsUnjustifiedEarlyCheck(t *testing.T) {
+	brain, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := &schedulingClock{at: time.Now().UTC()}
+	sel := admissionSelection()
+	policy := QuotaPolicy{80, 88, 15 * time.Minute}
+	at := clock.Now().Add(-time.Minute)
+	rp := codexQuotaPath(brain, sel, policy)
+	if err := os.MkdirAll(filepath.Dir(rp), 0700); err != nil {
+		t.Fatal(err)
+	}
+	stamp := func(d time.Duration) string { return `"` + at.Add(d).Format(time.RFC3339Nano) + `"` }
+	head := `{"decision":{"state":"pause","reason":"provider_denied_or_exhausted"},"checked_at":` + stamp(0)
+	for name, body := range map[string]string{
+		"forged_without_reset": head + `,"next_check_at":` + stamp(10*time.Minute) + `}`,
+		"reset_beyond_hour":    head + `,"next_check_at":` + stamp(91*time.Minute) + `,"resets_at":` + stamp(90*time.Minute) + `}`,
+		"reset_in_past":        head + `,"next_check_at":` + stamp(0) + `,"resets_at":` + stamp(-time.Minute) + `}`,
+		"next_not_after_reset": head + `,"next_check_at":` + stamp(5*time.Minute) + `,"resets_at":` + stamp(10*time.Minute) + `}`,
+		"reset_with_hourly":    head + `,"next_check_at":` + stamp(time.Hour) + `,"resets_at":` + stamp(10*time.Minute) + `}`,
+		"unknown_with_reset":   `{"decision":{"state":"unknown","reason":"usage_read_failed"},"checked_at":` + stamp(0) + `,"next_check_at":` + stamp(5*time.Minute) + `,"resets_at":` + stamp(4*time.Minute) + `}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := os.WriteFile(rp, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ReadCodexQuotaWaitLocal(context.Background(), brain, sel, policy, clock.Now()); !errors.Is(err, ErrAuthority) {
+				t.Fatalf("unjustified schedule accepted: %v", err)
+			}
+			reader := usageFunc(func(context.Context) (QuotaSnapshot, error) {
+				t.Error("invalid schedule triggered a read")
+				return QuotaSnapshot{}, nil
+			})
+			if got := ReadCodexAdmissionQuota(context.Background(), brain, sel, policy, reader, clock.Now); got.Decision.Reason != "usage_schedule_invalid" {
+				t.Fatalf("unjustified schedule kept: %+v", got)
+			}
+		})
+	}
+	t.Run("justified", func(t *testing.T) {
+		body := head + `,"next_check_at":` + stamp(11*time.Minute) + `,"resets_at":` + stamp(10*time.Minute) + `}`
+		if err := os.WriteFile(rp, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := ReadCodexQuotaWaitLocal(context.Background(), brain, sel, policy, clock.Now())
+		if err != nil || got.Decision.State != "pause" || !got.NextCheckAt.Equal(at.Add(11*time.Minute)) {
+			t.Fatalf("justified early schedule rejected: %+v %v", got, err)
+		}
+	})
+}

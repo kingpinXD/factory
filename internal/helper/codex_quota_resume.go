@@ -14,6 +14,7 @@ import (
 
 const codexQuotaRetry = time.Hour
 const codexUnknownRetry = 5 * time.Minute
+const codexResetMargin = time.Minute
 
 // CodexAdmission carries a live snapshot only when a new read permits admission.
 // A saved denial is a scheduling decision, never fresh provider evidence.
@@ -26,6 +27,7 @@ type codexQuotaWait struct {
 	Decision    QuotaDecision `json:"decision"`
 	CheckedAt   time.Time     `json:"checked_at"`
 	NextCheckAt time.Time     `json:"next_check_at"`
+	ResetsAt    time.Time     `json:"resets_at,omitzero"`
 }
 
 func codexQuotaPath(brain string, selection executor.Selection, policy QuotaPolicy) string {
@@ -46,20 +48,43 @@ func (w codexQuotaWait) save(path string) error {
 	return durableWrite(path, data, durableOps{})
 }
 
-func (w codexQuotaWait) valid(now time.Time) bool {
-	interval := codexUnknownRetry
+// due is the only next check a saved wait may claim. A denial rechecks just
+// after its blocking windows reset when that comes before the hourly retry.
+// The reset only moves the read earlier; it never permits admission.
+func (w codexQuotaWait) due() (time.Time, bool) {
 	switch w.Decision.State {
-	case "hold", "pause":
-		interval = codexQuotaRetry
 	case "unknown":
-	default:
-		return false
+		return w.CheckedAt.Add(codexUnknownRetry), w.ResetsAt.IsZero()
+	case "hold", "pause":
+		hourly := w.CheckedAt.Add(codexQuotaRetry)
+		if w.ResetsAt.IsZero() {
+			return hourly, true
+		}
+		early := w.ResetsAt.Add(codexResetMargin)
+		return early, w.ResetsAt.After(w.CheckedAt) && early.Before(hourly)
 	}
-	return w.Decision.Reason != "" && !w.CheckedAt.IsZero() && !w.CheckedAt.After(now) && w.NextCheckAt.Equal(w.CheckedAt.Add(interval))
+	return time.Time{}, false
 }
 
-// ReadCodexAdmissionQuota shares an hourly denial schedule across manager and
-// queued-helper admission. The caller still needs its ordinary launch checks.
+func (w codexQuotaWait) valid(now time.Time) bool {
+	next, ok := w.due()
+	return ok && w.Decision.Reason != "" && !w.CheckedAt.IsZero() && !w.CheckedAt.After(now) && w.NextCheckAt.Equal(next)
+}
+
+// codexBlockingReset is when the last window at or over the hold threshold
+// resets. Admission needs every such window clear, so an earlier one cannot lift it.
+func codexBlockingReset(s QuotaSnapshot, hold float64) time.Time {
+	var reset time.Time
+	for _, w := range s.Windows {
+		if w.Used >= hold && w.ResetsAt.After(reset) {
+			reset = w.ResetsAt.UTC()
+		}
+	}
+	return reset
+}
+
+// ReadCodexAdmissionQuota shares a denial schedule across manager and
+// queued-helper admission: hourly, or just after the blocking reset if sooner. The caller still needs its ordinary launch checks.
 // Running workers use their independent, frequent quota checks.
 func ReadCodexAdmissionQuota(ctx context.Context, brain string, selection executor.Selection, policy QuotaPolicy, reader UsageReader, now func() time.Time) CodexAdmission {
 	unknown := func(reason string) CodexAdmission { return CodexAdmission{Decision: QuotaDecision{"unknown", reason}} }
@@ -117,11 +142,14 @@ func ReadCodexAdmissionQuota(ctx context.Context, brain string, selection execut
 		}
 		return CodexAdmission{Decision: decision, Snapshot: snapshot}
 	}
-	interval := codexUnknownRetry
+	wait = codexQuotaWait{Decision: decision, CheckedAt: at}
 	if decision.State == "hold" || decision.State == "pause" {
-		interval = codexQuotaRetry
+		wait.ResetsAt = codexBlockingReset(snapshot, policy.Hold)
+		if _, ok := wait.due(); !ok {
+			wait.ResetsAt = time.Time{}
+		}
 	}
-	wait = codexQuotaWait{Decision: decision, CheckedAt: at, NextCheckAt: at.Add(interval)}
+	wait.NextCheckAt, _ = wait.due()
 	if err = wait.save(rp); err != nil {
 		return unknown("usage_schedule_unwritable")
 	}

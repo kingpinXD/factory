@@ -172,7 +172,9 @@ work pauses at the existing pause threshold. Purchased credits and direct API-ke
 authentication do not provide fallback capacity.
 
 When Codex admission is held or paused, the manager and queued helper broker share
-an hourly account-API retry schedule. The schedule is saved under
+an account-API retry schedule. The next check is one hour later, or one minute
+after the reset of the usage windows that caused the denial if that comes first.
+The schedule is saved under
 `factory/codex/quota/` for the pinned selection and usage policy. It survives
 manager and broker restarts. These checks do not create a conversation or call a
 model. Unknown or failed reads retry after five minutes and continue to deny work.
@@ -184,7 +186,7 @@ Once fresh usage permits work, ordinary ticks resume quota-stopped coordinators
 through the existing conversation, fencing and ownership checks. Queued helpers
 return through normal broker admission. Failed, cancelled or ambiguous attempts
 are not replayed. Running coordinator and helper checks remain independent of the
-hourly admission schedule, so a new pause is still observed promptly. The factory
+admission schedule, so a new pause is still observed promptly. The factory
 manager and helper runner must be running; this does not install a separate timer
 or restart a stopped factory service. Status and dry-run inspection do not probe
 usage or change the retry schedule.

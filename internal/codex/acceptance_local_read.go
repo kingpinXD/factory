@@ -181,7 +181,7 @@ func validateAcceptanceLocalRead(ctx context.Context, brain string, receipt cont
 		return ErrObservationUnknown
 	}
 	reply, _ := json.Marshal(map[string]any{"messages": []events.Event{expected}})
-	if !bytes.Equal(record.Reply, reply) || receipt.Rounds[0].Reply != acceptanceContract2Reply(receipt.Grant, 1) {
+	if !bytes.Equal(record.Reply, reply) || !acceptanceReplyMatches(receipt.Rounds[0].Reply, acceptanceContract2Reply(receipt.Grant, 1)) {
 		return ErrObservationUnknown
 	}
 	validator, err := NewFactoryControlValidator(brain)

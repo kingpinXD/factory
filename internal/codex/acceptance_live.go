@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -211,8 +213,8 @@ func runAcceptanceModelProof(ctx context.Context, brain string, selection execut
 		if err != nil {
 			return fmt.Errorf("acceptance round %d failed exact continuation: %w", round, err)
 		}
-		if observed != reply {
-			return fmt.Errorf("acceptance round %d returned a different reply", round)
+		if err := checkAcceptanceReply(round, observed, reply); err != nil {
+			return err
 		}
 		turns, replies = append(turns, id), append(replies, observed)
 		if round == 1 {
@@ -696,4 +698,31 @@ func acceptanceWaitInterrupted(ctx context.Context, p *Protocol, thread, turn st
 			}
 		}
 	}
+}
+
+// checkAcceptanceReply compares the model's reply with the fixed round token.
+// The raw reply is still what the persisted-turn proof compares byte for byte.
+func checkAcceptanceReply(round int, observed, want string) error {
+	if acceptanceReplyMatches(observed, want) {
+		return nil
+	}
+	shown, suffix := []rune(observed), ""
+	if len(shown) > 80 {
+		shown, suffix = shown[:80], " (truncated)"
+	}
+	return fmt.Errorf("acceptance round %d returned a different reply: %d bytes, matches after trimming whitespace: %t, contains expected: %t, first 80 characters: %s%s", round, len(observed), strings.TrimSpace(observed) == want, strings.Contains(observed, want), strconv.Quote(string(shown)), suffix)
+}
+
+// acceptanceReplyMatches accepts the exact token with only formatting a model
+// adds around it: surrounding whitespace plus one of a wrapping pair of
+// backticks, a fenced block holding only the token, or one final period.
+func acceptanceReplyMatches(observed, want string) bool {
+	reply := strings.TrimSpace(observed)
+	if reply == want || reply == want+"." || reply == "`"+want+"`" {
+		return true
+	}
+	opening, body, found := strings.Cut(reply, "\n")
+	info, fenced := strings.CutPrefix(opening, "```")
+	body, closed := strings.CutSuffix(body, "```")
+	return found && fenced && closed && strings.TrimSpace(body) == want && strings.Trim(info, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ") == ""
 }

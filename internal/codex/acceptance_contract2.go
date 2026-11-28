@@ -224,7 +224,7 @@ func validateContract2Artifact(receipt contract2AcceptanceReceipt, name string, 
 			return ErrObservationUnknown
 		}
 		for at, round := range receipt.Rounds {
-			if round.Reply != acceptanceContract2Reply(receipt.Grant, at+1) {
+			if !acceptanceReplyMatches(round.Reply, acceptanceContract2Reply(receipt.Grant, at+1)) {
 				return ErrObservationUnknown
 			}
 		}

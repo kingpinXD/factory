@@ -248,7 +248,11 @@ func observeHelperFailureOutput(a helperAttempt) (helperFailureOutput, error) {
 	}
 	defer f.Close()
 	actual, err := f.Stat()
-	if err != nil || !os.SameFile(st, actual) || !reflect.DeepEqual(st.Sys(), actual.Sys()) {
+	if err != nil || !os.SameFile(st, actual) {
+		return out, ErrObservationUnknown
+	}
+	// Any reader, such as a malware scanner, moves the access time; nothing else may change.
+	if opened, ok := actual.Sys().(*syscall.Stat_t); !ok || withoutAccessTime(*opened) != withoutAccessTime(*stat) {
 		return out, ErrObservationUnknown
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxFrame+1))

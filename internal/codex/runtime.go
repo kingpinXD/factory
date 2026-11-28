@@ -400,6 +400,8 @@ func CaptureProcess(pid int) (ProcessIdentity, error) {
 	return identity, nil
 }
 
+var captureAliveProcess = CaptureProcess
+
 func (identity ProcessIdentity) Alive() (bool, error) {
 	if identity.PID <= 0 || identity.Group <= 0 || identity.Birth == "" {
 		return false, ErrObservationUnknown
@@ -409,7 +411,10 @@ func (identity ProcessIdentity) Alive() (bool, error) {
 	} else if err != nil {
 		return false, ErrObservationUnknown
 	}
-	actual, err := CaptureProcess(identity.PID)
+	actual, err := captureAliveProcess(identity.PID)
+	if err != nil && syscall.Kill(identity.PID, 0) == syscall.ESRCH {
+		return false, nil
+	}
 	if err != nil || actual != identity {
 		return false, ErrObservationUnknown
 	}

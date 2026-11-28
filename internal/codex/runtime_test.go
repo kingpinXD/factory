@@ -263,3 +263,64 @@ func TestRenewedGenerationCannotTransferAnActiveTurn(t *testing.T) {
 		t.Fatalf("active owner changed: %v", err)
 	}
 }
+
+func failAliveCapture(t *testing.T, before func(pid int)) {
+	t.Helper()
+	old := captureAliveProcess
+	captureAliveProcess = func(pid int) (ProcessIdentity, error) {
+		before(pid)
+		return ProcessIdentity{PID: pid}, errors.New("process birth unreadable")
+	}
+	t.Cleanup(func() { captureAliveProcess = old })
+}
+
+func TestAliveReportsGoneWhenProcessExitsDuringCapture(t *testing.T) {
+	identity, cmd := ownSleep(t)
+	failAliveCapture(t, func(pid int) {
+		cmd.Process.Kill()
+		waitProcessGone(t, pid)
+	})
+	if alive, err := identity.Alive(); err != nil || alive {
+		t.Fatalf("exited process was not reported gone: %t %v", alive, err)
+	}
+}
+
+func TestAliveStaysUnknownWhenCaptureFailsForLiveProcess(t *testing.T) {
+	identity, _ := ownSleep(t)
+	failAliveCapture(t, func(int) {})
+	if alive, err := identity.Alive(); !errors.Is(err, ErrObservationUnknown) || alive {
+		t.Fatalf("failed capture of a live process was not unknown: %t %v", alive, err)
+	}
+}
+
+func TestAliveIdentityMismatchStaysUnknown(t *testing.T) {
+	identity, _ := ownSleep(t)
+	if alive, err := identity.Alive(); err != nil || !alive {
+		t.Fatalf("owned live process: %t %v", alive, err)
+	}
+	otherBirth := identity
+	otherBirth.Birth = "different-birth"
+	otherGroup := identity
+	otherGroup.Group = identity.Group + 1
+	for name, other := range map[string]ProcessIdentity{"birth": otherBirth, "group": otherGroup} {
+		if alive, err := other.Alive(); !errors.Is(err, ErrObservationUnknown) || alive {
+			t.Fatalf("%s mismatch was not unknown: %t %v", name, alive, err)
+		}
+	}
+}
+
+func TestAliveMismatchStaysUnknownWhenProcessExitsDuringCapture(t *testing.T) {
+	identity, cmd := ownSleep(t)
+	old := captureAliveProcess
+	captureAliveProcess = func(pid int) (ProcessIdentity, error) {
+		cmd.Process.Kill()
+		waitProcessGone(t, pid)
+		other := identity
+		other.Birth = "different-birth"
+		return other, nil
+	}
+	t.Cleanup(func() { captureAliveProcess = old })
+	if alive, err := identity.Alive(); !errors.Is(err, ErrObservationUnknown) || alive {
+		t.Fatalf("mismatch was not unknown after exit: %t %v", alive, err)
+	}
+}

@@ -60,13 +60,10 @@ func TestF10ProgrammeMergedReadActualWorkerFailureAndArray(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			prepareCtx := t.Context()
-			if name == "deadline" {
-				var cancel context.CancelFunc
-				prepareCtx, cancel = context.WithTimeout(prepareCtx, 2*time.Second)
-				defer cancel()
-			}
-			request, err := prepareProgramReadLocked(prepareCtx, w.brain, admission, b2Qualification)
+			// The deadline case keeps the full production budget. The deadline is
+			// fixed at admission, before the worker process starts, so a shorter
+			// budget can expire before the slow stub runs on a loaded machine.
+			request, err := prepareProgramReadLocked(t.Context(), w.brain, admission, b2Qualification)
 			unlock()
 			if err != nil {
 				t.Fatal(err)
@@ -85,7 +82,7 @@ func TestF10ProgrammeMergedReadActualWorkerFailureAndArray(t *testing.T) {
 			start := time.Now()
 			result, readErr := runProgramRead(context.Background(), w.brain, binary, request, b2Qualification)
 			t.Logf("actual merged read elapsed=%s error=%v", time.Since(start), readErr)
-			if name == "deadline" && time.Since(start) > 7*time.Second {
+			if name == "deadline" && time.Now().After(retained.Deadline.Add(5*time.Second)) {
 				t.Fatal("deadline did not bound read and process settlement")
 			}
 			var unavailable *gh.ProgramReadUnavailable

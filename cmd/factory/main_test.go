@@ -190,7 +190,7 @@ func TestRunCheckPrintsEachProblem(t *testing.T) {
 		t.Fatalf("exit code = %d, want 1", code)
 	}
 	want := "instructions: component \"planner\": instructions components/planner.md do not exist\n" +
-		"tier: component \"planner\": tier \"medium\" has no Claude model in AGENTS.md\n"
+		"tier: component \"planner\": tier \"medium\" has no Claude model in the Model tiers table\n"
 	if stdout.String() != want {
 		t.Errorf("stdout = %q, want %q", stdout.String(), want)
 	}

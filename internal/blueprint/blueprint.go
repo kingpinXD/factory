@@ -178,7 +178,7 @@ type RepoBranch struct {
 // session, helper or interactive session with its own instructions.
 type Component struct {
 	RunsAs string `yaml:"runs_as" json:"runs_as"`
-	// Tier is a row of the "Model tiers" table in <brain>/AGENTS.md.
+	// Tier is a row of the Model tiers table ReadTiers reads.
 	Tier   string   `yaml:"tier,omitempty" json:"tier,omitempty"`
 	Effort string   `yaml:"effort,omitempty" json:"effort,omitempty"`
 	Tools  []string `yaml:"tools,omitempty" json:"tools,omitempty"`

@@ -21,7 +21,7 @@ var (
 )
 
 // Validate checks the blueprint against the brain (instruction files and the
-// model tiers in AGENTS.md) and against the states live entities are in.
+// Model tiers table, see ReadTiers) and against the states live entities are in.
 func (b *Blueprint) Validate(brain string, live []EntityState) []Problem {
 	v := &validator{}
 	if b.SchemaVersion != SchemaVersion {
@@ -296,12 +296,12 @@ func (v *validator) components(brain string, b *Blueprint) {
 		}
 		row, ok := tiers[c.Tier]
 		if !ok {
-			v.add("tier", "component %q: tier %q is not in the Model tiers table of AGENTS.md", cn, c.Tier)
+			v.add("tier", "component %q: tier %q is not in the Model tiers table", cn, c.Tier)
 			continue
 		}
 		model := row[ProductClaude]
 		if model == "" {
-			v.add("tier", "component %q: tier %q has no Claude model in AGENTS.md", cn, c.Tier)
+			v.add("tier", "component %q: tier %q has no Claude model in the Model tiers table", cn, c.Tier)
 			continue
 		}
 		if denied, ok := DeniedModel(model, b.Deny.Models); ok {

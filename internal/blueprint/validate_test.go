@@ -355,14 +355,14 @@ func TestValidateRules(t *testing.T) {
 			rule:   "instructions", msg: `component "planner" has no instructions`,
 		},
 		{
-			name:   "tier not in AGENTS.md",
+			name:   "tier not in the Model tiers table",
 			breaks: func(b *Blueprint) { setComponent(b, "planner", func(c *Component) { c.Tier = "huge" }) },
-			rule:   "tier", msg: `component "planner": tier "huge" is not in the Model tiers table of AGENTS.md`,
+			rule:   "tier", msg: `component "planner": tier "huge" is not in the Model tiers table`,
 		},
 		{
 			name:   "empty tier",
 			breaks: func(b *Blueprint) { setComponent(b, "planner", func(c *Component) { c.Tier = "high" }) },
-			rule:   "tier", msg: `component "planner": tier "high" has no Claude model in AGENTS.md`,
+			rule:   "tier", msg: `component "planner": tier "high" has no Claude model in the Model tiers table`,
 		},
 		{
 			name:   "no tier",

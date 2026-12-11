@@ -100,10 +100,14 @@ func (h *hub) respond(c proc.Cmd) (out []byte, ok bool, err error) {
 	return out, true, err
 }
 
-// registry writes the registry file of repo r: o/r, cloned in <home>/src/r.
-func (w *world) registry() {
-	put(w.t, filepath.Join(w.brain, "repos", "r.md"), fmt.Sprintf("# r\n\n- **Repo:** `o/r`\n- **Path:** `%s`\n"+
-		"- **Language:** `go`   **Default branch:** `main`   **UAT:** No\n", filepath.Join(w.home, "src", "r")))
+// registry writes the registry file of repo r: o/r, a work repo, cloned in
+// <home>/src/r.
+func (w *world) registry() { w.registryTagged("**Type:** work\n\n") }
+
+// registryTagged writes r's registry file with typeLine above its fields.
+func (w *world) registryTagged(typeLine string) {
+	put(w.t, filepath.Join(w.brain, "repos", "r.md"), fmt.Sprintf("# r\n\n%s- **Repo:** `o/r`\n- **Path:** `%s`\n"+
+		"- **Language:** `go`   **Default branch:** `main`   **UAT:** No\n", typeLine, filepath.Join(w.home, "src", "r")))
 }
 
 // twoItems is a plan with one item in each of two sets, and links.

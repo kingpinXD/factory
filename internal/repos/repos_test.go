@@ -8,9 +8,9 @@ import (
 	"testing"
 )
 
-// Headers as the brain's registry files have them (2026-10-10).
+// Headers as the brain's registry files have them (2026-10-10; **Type:** 2026-11-28).
 const (
-	factoryMD = "# factory\n\nRead this before any work in this repo.\n\n" +
+	factoryMD = "# factory\n\n**Type:** personal\n\nRead this before any work in this repo.\n\n" +
 		"- **Repo:** `kingpinXD/factory` (public, MIT)\n" +
 		"- **Path:** `/Users/tanmay/IdeaProjects/kingpinXD/factory`\n" +
 		"- **Language:** `go`   **Default branch:** `main`   **UAT:** No\n" +
@@ -21,7 +21,7 @@ const (
 		"- **Path:** `/Users/tanmay/IdeaProjects/kingpinXD/argo-cd-apps`\n" +
 		"- **Aliases:** `argo-cd`\n" +
 		"- **Language:** `yaml`   **Default branch:** `env-dev` (branch-per-env: `env-dev`/`env-prod`)   **UAT:** No\n"
-	sdkMD = "# sdk\n\n- **Repo:** `anuma-ai/sdk`\n- **Path:** `/src/anuma-sdk`\n" +
+	sdkMD = "# sdk\n\n**Type:** work (user, 2026-11-28)\n\n- **Repo:** `anuma-ai/sdk`\n- **Path:** `/src/anuma-sdk`\n" +
 		"- **Language:** `ts-node`   **Default branch:** `main`   **UAT:** No\n"
 )
 
@@ -47,10 +47,10 @@ func TestRead(t *testing.T) {
 		want Repo
 	}{
 		{"factory", Repo{Name: "factory", FullName: "kingpinXD/factory", Path: "/Users/tanmay/IdeaProjects/kingpinXD/factory",
-			Default: "main", Branches: []string{"main"}, MergeWithoutApproval: true}},
+			Default: "main", Branches: []string{"main"}, MergeWithoutApproval: true, Type: "personal"}},
 		{"argo-cd-apps", Repo{Name: "argo-cd-apps", FullName: "zeta-chain/argo-cd-apps", Path: "/Users/tanmay/IdeaProjects/kingpinXD/argo-cd-apps",
 			Default: "env-dev", Branches: []string{"env-dev", "env-prod"}}},
-		{"sdk", Repo{Name: "sdk", FullName: "anuma-ai/sdk", Path: "/src/anuma-sdk", Default: "main", Branches: []string{"main"}}},
+		{"sdk", Repo{Name: "sdk", FullName: "anuma-ai/sdk", Path: "/src/anuma-sdk", Default: "main", Branches: []string{"main"}, Type: "work"}},
 	}
 	for _, tt := range tests {
 		got, err := Read(b, tt.name)

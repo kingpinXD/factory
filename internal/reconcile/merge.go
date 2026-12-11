@@ -149,6 +149,16 @@ func (r *run) needsApproval(it *entity) (bool, error) {
 	return !reg.MergeWithoutApproval, nil
 }
 
+// workRepo reports whether the item's repo is tagged work in the registry.
+// Nothing about any other repo, or one not in the registry, goes to Slack.
+func (r *run) workRepo(it *entity) (bool, error) {
+	reg, err := repos.ByFullName(r.d.Brain, it.work.Repo)
+	if err != nil && !errors.Is(err, repos.ErrNotFound) {
+		return false, err
+	}
+	return reg.Type == "work", nil
+}
+
 // reviewStates returns each reviewer's state from their latest review that
 // approved, requested changes or was dismissed.
 func reviewStates(pr gh.PR) map[string]string {

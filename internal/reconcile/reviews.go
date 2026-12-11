@@ -87,12 +87,15 @@ func (r *run) requestReviews() {
 }
 
 // wantsReview: the item's PR is watched in review, work waits on it or its
-// epic waits only on reviews, its repo merges only approved PRs, it is not
-// approved, and the merge check without the approval passes or holds only
-// on may-merge.
+// epic waits only on reviews, its repo is tagged work and merges only
+// approved PRs, it is not approved, and the merge check without the approval
+// passes or holds only on may-merge.
 func (r *run) wantsReview(it *entity) (bool, error) {
 	if it.cur.State != workInReview || it.pr == nil || !watched(it) || approved(*it.pr) || !r.blocksWork(it) && !r.epicWaitsOnReviews(it) {
 		return false, nil
+	}
+	if work, err := r.workRepo(it); !work || err != nil {
+		return false, err
 	}
 	if needs, err := r.needsApproval(it); !needs || err != nil {
 		return false, err
@@ -367,7 +370,7 @@ func (r *run) remindReviews() {
 
 // wantsReminder: the item's PR was posted for review wait_dm ago, is in
 // review, is not approved, has no review by an approver other than its
-// author, and no reminder named it.
+// author, no reminder named it, and its repo is still tagged work.
 func (r *run) wantsReminder(it *entity) bool {
 	posted, ok := it.byKey(reviewPostKey(prRef(it)))
 	if !ok || it.cur.State != workInReview || it.pr == nil || r.now.Sub(posted.At) < time.Duration(r.b.Values.WaitDM) || approved(*it.pr) {
@@ -377,7 +380,11 @@ func (r *run) wantsReminder(it *entity) bool {
 	if slices.ContainsFunc(approverReviews(*it.pr), func(rv gh.Review) bool { return rv.Author.Login != author }) {
 		return false
 	}
-	return !it.has(reviewReminderKey(prRef(it))) && !r.intentNames(it, reminderIntentPrefix)
+	if it.has(reviewReminderKey(prRef(it))) || r.intentNames(it, reminderIntentPrefix) {
+		return false
+	}
+	work, err := r.workRepo(it)
+	return work && err == nil
 }
 
 // postReminder posts one reminder for items, PRs of epic ep, in

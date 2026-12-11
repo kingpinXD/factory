@@ -601,3 +601,63 @@ func TestARequestAndAReminderInOneTickSettleTheirOwnPRs(t *testing.T) {
 	}
 	w.noErrors()
 }
+
+// Nothing about a repo that is not tagged work goes to Slack: a personal
+// repo, a repo with no **Type:** line and one whose tag is anything else get
+// no review post and no DM in its place.
+func TestOnlyAWorkRepoGetsAReviewPost(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		typeLine string
+		posted   bool
+	}{
+		{name: "work", typeLine: "**Type:** work (user, 2026-11-28)\n\n", posted: true},
+		{name: "personal", typeLine: "**Type:** personal\n\n"},
+		{name: "personal with a note", typeLine: "**Type:** personal (user, 2026-11-28)\n\n"},
+		{name: "no tag", typeLine: ""},
+		{name: "unknown", typeLine: "**Type:** unknown — not confirmed. Ask the user before any Slack message about this repo.\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := awaitingReview(t, oneItem("[]"))
+			w.registryTagged(tc.typeLine)
+			w.tick(false)
+			var want []post
+			if tc.posted {
+				want = []post{{"C09QMJQ71FW", "do the thing\n - " + prURL}}
+			}
+			if !slices.Equal(w.posts, want) {
+				t.Errorf("posts = %q, want %q", w.posts, want)
+			}
+			if got := w.status(item).WantsReview; got != tc.posted {
+				t.Errorf("WantsReview = %v, want %v", got, tc.posted)
+			}
+			if len(w.dms) != 0 {
+				t.Errorf("DMs = %q, want none", w.dms)
+			}
+			w.noErrors()
+		})
+	}
+}
+
+// A PR posted while its repo was tagged work gets no reminder once the repo
+// is tagged personal.
+func TestAPersonalRepoGetsNoReviewReminder(t *testing.T) {
+	w := awaitingReview(t, oneItem("[]"))
+	w.tick(false)
+	if len(w.posts) != 1 {
+		t.Fatalf("posts = %q, want the request", w.posts)
+	}
+	w.registryTagged("**Type:** personal\n\n")
+	w.fullTickAt(25 * time.Hour)
+	w.fullTickAt(25*time.Hour + 5*time.Minute)
+	if len(w.posts) != 1 {
+		t.Errorf("posts = %q, want the request only", w.posts)
+	}
+	if w.keyed(item, "review-reminder:o/r#5") || slices.ContainsFunc(w.log("e1"), func(ev events.Event) bool { return strings.HasPrefix(ev.Key, reminderIntentPrefix) }) {
+		t.Error("a reminder was logged")
+	}
+	if got := append(w.dmsWith("review request"), w.dmsWith("review reminder")...); len(got) != 0 {
+		t.Errorf("review DMs = %q, want none", got)
+	}
+	w.noErrors()
+}

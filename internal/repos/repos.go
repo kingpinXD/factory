@@ -27,6 +27,9 @@ type Repo struct {
 	Branches []string
 	// MergeWithoutApproval is set by `**Merge without approval:** yes`.
 	MergeWithoutApproval bool
+	// Type is the first word of `**Type:**`, lower case: work or personal;
+	// empty when the header has no such line.
+	Type string
 }
 
 // ErrNotFound means the repo has no registry file.
@@ -106,6 +109,10 @@ func parse(name, text string) Repo {
 			}
 		case "Merge without approval":
 			r.MergeWithoutApproval = strings.HasPrefix(strings.ToLower(strings.TrimSpace(value)), "yes")
+		case "Type":
+			if words := strings.Fields(value); len(words) > 0 {
+				r.Type = strings.ToLower(words[0])
+			}
 		}
 	}
 	return r

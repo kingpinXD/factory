@@ -27,17 +27,35 @@ func TestNoProgressIsNudgedThenRestarted(t *testing.T) {
 
 	w.at(44 * time.Minute)
 	w.tick(false)
-	if got := posted(); len(got) != 0 {
-		t.Fatalf("nudged before no_progress: %q", got)
+	for _, text := range posted() {
+		if strings.Contains(text, "Nudge:") {
+			t.Fatalf("nudged before no_progress: %q", text)
+		}
 	}
 	w.at(45 * time.Minute)
 	w.tick(false)
 	got := posted()
-	if len(got) != 1 || !strings.Contains(got[0], "Nudge: no progress on e1-w1 (implementing) for 45m") || !strings.Contains(got[0], "factory inbox e1-s1") {
+	nudges := 0
+	for _, text := range got {
+		if !strings.Contains(text, "Nudge:") {
+			continue
+		}
+		nudges++
+		if !strings.Contains(text, "Nudge: no progress on e1-w1 (implementing) for 45m") || !strings.Contains(text, "factory inbox e1-s1") {
+			t.Errorf("posted %q, want a no-progress nudge with inbox guidance", text)
+		}
+	}
+	if nudges != 1 {
 		t.Fatalf("posted %q, want one nudge", got)
 	}
 	if n := w.kinds("e1-w1", events.KindNudge); len(n) != 1 {
 		t.Errorf("nudges = %+v, want one counted on the item", n)
+	}
+	// Reading the lease notice avoids the separate unacknowledged-message timer.
+	for _, m := range events.Inbox(w.log("e1-s1")) {
+		if m.Key == "lease-notice:2" {
+			w.append(w.dir("e1-s1"), events.Event{At: w.now, Kind: events.KindAck, Sender: "e1-s1", Ack: m.Seq})
+		}
 	}
 
 	w.at(89 * time.Minute)
